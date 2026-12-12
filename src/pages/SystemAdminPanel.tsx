@@ -127,7 +127,7 @@ export const SystemAdminPanel: React.FC = () => {
         {/* Footer */}
         <div className="p-4 border-t border-slate-800 space-y-2">
           <Button
-            onClick={() => navigate("/admin")}
+            onClick={() => navigate("/coreadmin")}
             variant="ghost"
             className="w-full text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-bold gap-2 justify-start h-10 rounded-xl"
           >

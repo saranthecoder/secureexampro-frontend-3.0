@@ -74,6 +74,14 @@ const App = () => (
                   }
                 />
                 <Route
+                  path="/admin"
+                  element={
+                    <CoreAdminRoute>
+                      <AdminDashboard />
+                    </CoreAdminRoute>
+                  }
+                />
+                <Route
                   path="/examiner"
                   element={
                     <CoreAdminRoute>
