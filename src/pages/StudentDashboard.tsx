@@ -898,9 +898,22 @@ const StudentDashboard = () => {
 
                             <td className="px-6 py-4 text-center">
                               {isPaperCodeReport(r) ? (
-                                <Badge className="bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold py-1 px-2.5">
-                                  Panel Shared Only{r.assignedSet ? ` (${r.assignedSet})` : ""}
-                                </Badge>
+                                r.manuallyCorrected || Number(r.totalMarks) > 0 ? (
+                                  <div className="flex flex-col items-center gap-1">
+                                    <span className="font-extrabold text-slate-900 text-xs">
+                                      {r.score} / {r.totalMarks} Marks
+                                    </span>
+                                    {r.assignedSet && (
+                                      <Badge className="bg-purple-50 text-purple-700 border border-purple-200 text-[9px] font-bold py-0 px-2">
+                                        {r.assignedSet}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <Badge className="bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold py-1 px-2.5">
+                                    Pending Manual Correction{r.assignedSet ? ` (${r.assignedSet})` : ""}
+                                  </Badge>
+                                )
                               ) : r.isResultReleased === false ? (
                                 <Badge className="bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold py-1 px-2.5">
                                   Result Pending Release
@@ -1541,11 +1554,17 @@ const StudentDashboard = () => {
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <div className="p-3 bg-blue-50/50 border border-blue-100 rounded-xl">
                     <span className="text-[10px] uppercase font-bold text-slate-400">
-                      {isPaperCodeReport(selectedReport) ? "Assigned Question Set" : "Score Achieved"}
+                      {isPaperCodeReport(selectedReport) &&
+                      !selectedReport.manuallyCorrected &&
+                      !(Number(selectedReport.totalMarks) > 0)
+                        ? "Correction Status"
+                        : "Score Achieved"}
                     </span>
                     <div className="text-base font-black text-blue-700 mt-0.5">
                       {isPaperCodeReport(selectedReport)
-                        ? (selectedReport.assignedSet || "Panel Shared")
+                        ? selectedReport.manuallyCorrected || Number(selectedReport.totalMarks) > 0
+                          ? `${selectedReport.score} / ${selectedReport.totalMarks} Marks`
+                          : "Pending Manual Correction"
                         : `${selectedReport.score} / ${selectedReport.totalMarks} Marks`}
                     </div>
                   </div>
@@ -1599,14 +1618,16 @@ const StudentDashboard = () => {
                   </div>
                 )}
 
-                {/* PAPER CODE SET DETAILS (NO MARKS) */}
+                {/* PAPER CODE SET DETAILS & MANUAL CORRECTION STATUS */}
                 {isPaperCodeReport(selectedReport) && (
                   <div className="p-4 bg-purple-950 text-white rounded-xl border border-purple-800 flex items-center justify-between">
                     <span className="text-xs font-black text-purple-300">
                       Assigned Question Set: {selectedReport.assignedSet || "N/A"}
                     </span>
                     <span className="text-xs font-semibold text-slate-300">
-                      Panel-Only Question Paper (No Marks Grading)
+                      {selectedReport.manuallyCorrected || Number(selectedReport.totalMarks) > 0
+                        ? `Manually Corrected: ${selectedReport.score} / ${selectedReport.totalMarks} Marks`
+                        : "Panel-Only Question Paper • Pending Manual Correction"}
                     </span>
                   </div>
                 )}

@@ -1134,13 +1134,46 @@ const ExamPage = () => {
 
   const activeCodingProblem = codingProblems[currentCodingProblemIndex] || codingProblems[0];
 
-  const duration = exam?.assessmentType === "coding_hybrid" ? 0 : (exam?.duration ?? 0);
+  const isPaperCodeAssessment =
+    exam?.assessmentType === "coding_hybrid" ||
+    exam?.assessmentType === "paper_code" ||
+    (exam?.assessmentType !== "online_coding" &&
+      Array.isArray(exam?.questionSets) &&
+      exam.questionSets.length > 0 &&
+      (!Array.isArray(exam?.questions) || exam.questions.length === 0));
+
+  const duration = useMemo(() => {
+    if (!isPaperCodeAssessment) return exam?.duration ?? 0;
+    if (exam?.duration && Number(exam.duration) > 0) return Number(exam.duration);
+    if (exam?.endTime) {
+      const diffMs = new Date(exam.endTime).getTime() - (Date.now() + clockOffset.current);
+      if (diffMs > 0) return Math.max(1, Math.ceil(diffMs / 60000));
+    }
+    return 0;
+  }, [isPaperCodeAssessment, exam?.duration, exam?.endTime]);
 
   // =======================
   // 🕒 TIMER HOOK
   // =======================
 
   const timer = useExamTimer(duration, () => submitExam(tabSwitchCount, faceWarningCount, false));
+
+  // Enforce exact server-synced endTime closure for Paper Code exams
+  useEffect(() => {
+    if (!isPaperCodeAssessment || !started || submitted || !exam?.endTime) return;
+    const endMs = new Date(exam.endTime).getTime();
+    if (Number.isNaN(endMs)) return;
+
+    const interval = setInterval(() => {
+      const nowServerMs = Date.now() + clockOffset.current;
+      if (nowServerMs >= endMs) {
+        clearInterval(interval);
+        submitExam(tabSwitchCount, faceWarningCount, false);
+      }
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [isPaperCodeAssessment, started, submitted, exam?.endTime, tabSwitchCount, faceWarningCount]);
 
   // =======================
   // 🖱 NORMAL SUBMIT BUTTON
@@ -1666,7 +1699,9 @@ const ExamPage = () => {
 
       // 6. Ready to start
       return {
-        text: isSetBasedAssessment
+        text: isPaperCodeAssessment
+          ? `Open Assigned Question Paper (${assignedSet})`
+          : isSetBasedAssessment
           ? `Open Question Paper & Begin Coding Test (${assignedSet})`
           : "Enter Examination Fullscreen",
         disabled: false,
@@ -2277,16 +2312,24 @@ const ExamPage = () => {
             )}
             <div>
               <h1 className={`font-bold tracking-wide uppercase ${exam?.assessmentType === "online_coding" ? "text-base" : "text-lg"}`}>
-                {exam?.assessmentType === "online_coding" ? "SecureExam Pro — Online Coding" : "SecureExam Pro - Placement Assessment"}
+                {exam?.assessmentType === "online_coding"
+                  ? "SecureExam Pro — Online Coding"
+                  : isPaperCodeAssessment
+                    ? "SecureExam Pro — Paper Code Panel"
+                    : "SecureExam Pro - Placement Assessment"}
               </h1>
               <p className="text-[10px] opacity-75 uppercase tracking-wider font-semibold">
-                {exam?.assessmentType === "online_coding" ? "Competitive Coding Assessment Platform | SR Ecosystem" : "Powering National Qualifier Drives | Under SR Ecosystem"}
+                {exam?.assessmentType === "online_coding"
+                  ? "Competitive Coding Assessment Platform | SR Ecosystem"
+                  : isPaperCodeAssessment
+                    ? "Secure Set-Wise Question Paper View | Timer & Admin Controlled"
+                    : "Powering National Qualifier Drives | Under SR Ecosystem"}
               </p>
             </div>
           </div>
 
-          {/* TIMER — Hidden for Coding Hybrid */}
-          {exam?.assessmentType !== "coding_hybrid" && (
+          {/* TIMER — Hidden for Paper Code unless a duration or endTime countdown is configured */}
+          {(!isPaperCodeAssessment || duration > 0) && (
             <div
               className={`px-4 py-1.5 rounded text-sm font-semibold flex items-center gap-2 ${
                 timer.isLow
@@ -2301,8 +2344,8 @@ const ExamPage = () => {
             </div>
           )}
 
-          {/* SUBMIT — Hidden for Coding Hybrid AND Online Coding (IDE has its own) */}
-          {exam?.assessmentType !== "coding_hybrid" && exam?.assessmentType !== "online_coding" && (
+          {/* SUBMIT — Hidden for Paper Code AND Online Coding */}
+          {!isPaperCodeAssessment && exam?.assessmentType !== "online_coding" && (
             <Button
               onClick={() => setShowConfirm(true)}
               className="bg-red-600 hover:bg-red-700 text-white font-semibold text-xs py-1.5 h-auto uppercase tracking-wider"
@@ -2908,36 +2951,38 @@ const ExamPage = () => {
       <div className="max-w-7xl mx-auto flex gap-6 px-6 py-6 font-roboto relative">
         {/* LEFT COLUMN: QUESTION PANEL */}
         <div className="flex-1 flex flex-col gap-4">
-          {/* SECTION HEADER BAR */}
-          <div className="bg-white border border-gray-200 rounded-md shadow-sm p-3 flex items-center justify-between">
-            <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Sections:</span>
-              {sections.map((sec, idx) => {
-                const isActive = idx === currentSectionIndex;
-                const isCompleted = idx < currentSectionIndex;
+          {/* SECTION HEADER BAR (Standard Exams Only) */}
+          {!isPaperCodeAssessment && (
+            <div className="bg-white border border-gray-200 rounded-md shadow-sm p-3 flex items-center justify-between">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Sections:</span>
+                {sections.map((sec, idx) => {
+                  const isActive = idx === currentSectionIndex;
+                  const isCompleted = idx < currentSectionIndex;
 
-                return (
-                  <div
-                    key={idx}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border transition-all ${
-                      isActive
-                        ? "bg-[#0b3d91] text-white border-[#0b3d91] shadow-sm"
-                        : isCompleted
-                          ? "bg-green-50 text-green-700 border-green-200 cursor-not-allowed"
-                          : "bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed"
-                    }`}
-                  >
-                    {isCompleted && <span className="text-xs">✓</span>}
-                    {sec.name}
-                  </div>
-                );
-              })}
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border transition-all ${
+                        isActive
+                          ? "bg-[#0b3d91] text-white border-[#0b3d91] shadow-sm"
+                          : isCompleted
+                            ? "bg-green-50 text-green-700 border-green-200 cursor-not-allowed"
+                            : "bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed"
+                      }`}
+                    >
+                      {isCompleted && <span className="text-xs">✓</span>}
+                      {sec.name}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* QUESTION BOX */}
           <div className="bg-white border border-gray-200 rounded-md shadow-sm p-6 flex-1 flex flex-col min-h-[400px]">
-            {exam?.assessmentType === "coding_hybrid" ? (
+            {isPaperCodeAssessment ? (
               <div className="flex-1 flex flex-col space-y-5 text-left">
                 {/* SHARED QUESTION PAPER STATUS BANNER */}
                 <div className="bg-blue-50 border border-blue-200 text-blue-900 p-4 rounded-xl shadow-sm flex items-center justify-between">
@@ -3014,6 +3059,41 @@ const ExamPage = () => {
                           allow="autoplay"
                         />
                       </div>
+                    </div>
+                  ) : currentSetObj?.problems?.length > 0 || currentSetObj?.problemStatement ? (
+                    <div className="space-y-4 pt-1">
+                      {(currentSetObj.problems && currentSetObj.problems.length > 0
+                        ? currentSetObj.problems
+                        : [
+                            {
+                              title: currentSetObj.title || "Question Paper",
+                              problemStatement: currentSetObj.problemStatement,
+                              sampleInputOutput: currentSetObj.sampleInputOutput,
+                              instructions: currentSetObj.instructions,
+                            },
+                          ]
+                      ).map((prob: any, pIdx: number) => (
+                        <div key={pIdx} className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+                          <div className="text-xs font-black text-purple-300 uppercase tracking-wider">
+                            Question {pIdx + 1}: {prob.title || `Problem ${pIdx + 1}`}
+                          </div>
+                          {prob.problemStatement && (
+                            <pre className="whitespace-pre-wrap font-sans text-sm text-slate-200 leading-relaxed">
+                              {prob.problemStatement}
+                            </pre>
+                          )}
+                          {prob.sampleInputOutput && (
+                            <div className="bg-slate-900 border border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-300 whitespace-pre-wrap">
+                              {prob.sampleInputOutput}
+                            </div>
+                          )}
+                          {prob.instructions && (
+                            <div className="text-xs text-slate-400 whitespace-pre-wrap border-t border-slate-800 pt-2">
+                              {prob.instructions}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   ) : (
                     <div className="p-8 text-center text-slate-400 font-mono text-xs border border-slate-800 rounded-xl bg-slate-950">
@@ -3283,7 +3363,7 @@ const ExamPage = () => {
 
           {/* BOTTOM BUTTON BAR */}
           <div className="bg-white border border-gray-200 rounded-md shadow-sm p-4 flex justify-between items-center">
-            {exam?.assessmentType === "coding_hybrid" ? (
+            {isPaperCodeAssessment ? (
               <>
                 <div className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
                   <Shield className="h-4 w-4 text-blue-600" />
@@ -3385,72 +3465,96 @@ const ExamPage = () => {
             </div>
           )}
 
-          {/* PALETTE CONTAINER */}
-          <div className="bg-white border border-gray-200 rounded-md shadow-sm p-4 flex flex-col gap-4">
-            <div>
-              <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
-                Question Palette
-              </h3>
-              <p className="text-[11px] text-gray-400 mb-3">
-                Viewing <span className="font-semibold text-gray-600">{currentSection?.name}</span> section.
-              </p>
-              <div className="grid grid-cols-5 gap-2.5 max-h-[220px] overflow-y-auto pr-1">
-                {currentSectionQuestions.map((q, i) => {
-                  const isAnswered = isQuestionAnswered(q._id);
-                  const isCurrent = i === currentQuestionIndex;
-
-                  return (
-                    <div
-                      key={i}
-                      className={`h-9 w-9 text-xs font-bold rounded flex items-center justify-center border transition-all ${
-                        isCurrent
-                          ? "bg-blue-100 text-[#0b3d91] border-[#0b3d91] ring-2 ring-[#0b3d91]/20"
-                          : isAnswered
-                            ? "bg-green-500 text-white border-green-500 shadow-sm"
-                            : "bg-gray-100 text-gray-600 border-gray-200"
-                      }`}
-                    >
-                      {i + 1}
-                    </div>
-                  );
-                })}
+          {/* PALETTE CONTAINER OR PAPER CODE INFO CARD */}
+          {isPaperCodeAssessment ? (
+            <div className="bg-white border border-gray-200 rounded-md shadow-sm p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Assigned Question Paper
+                </h3>
+                <span className="bg-purple-100 text-purple-800 border border-purple-200 px-2 py-0.5 rounded text-[11px] font-black">
+                  {assignedSet || currentSetObj?.setName || "Set A"}
+                </span>
               </div>
-            </div>
-
-            {/* LEGEND */}
-            <div className="border-t pt-3">
-              <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">
-                Legend
-              </h4>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="flex items-center gap-2 text-gray-600 font-medium">
-                  <div className="w-3.5 h-3.5 rounded bg-green-500 border border-green-500" />
-                  <span>Answered</span>
+              <div className="space-y-2 text-xs text-slate-600">
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Exam Title</div>
+                  <div className="font-bold text-slate-800 mt-0.5">{exam?.title || "Paper Code Exam"}</div>
                 </div>
-                <div className="flex items-center gap-2 text-gray-600 font-medium">
-                  <div className="w-3.5 h-3.5 rounded bg-gray-100 border border-gray-200" />
-                  <span>Not Answered</span>
-                </div>
-                <div className="flex items-center gap-2 text-gray-600 font-medium">
-                  <div className="w-3.5 h-3.5 rounded bg-blue-100 border border-[#0b3d91]" />
-                  <span>Active</span>
+                <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900 font-medium">
+                  This is a view-only secure question paper session. Write answers on your exam sheet; the paper closes automatically when the timer expires or when closed by your administrator.
                 </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="bg-white border border-gray-200 rounded-md shadow-sm p-4 flex flex-col gap-4">
+              <div>
+                <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">
+                  Question Palette
+                </h3>
+                <p className="text-[11px] text-gray-400 mb-3">
+                  Viewing <span className="font-semibold text-gray-600">{currentSection?.name}</span> section.
+                </p>
+                <div className="grid grid-cols-5 gap-2.5 max-h-[220px] overflow-y-auto pr-1">
+                  {currentSectionQuestions.map((q, i) => {
+                    const isAnswered = isQuestionAnswered(q._id);
+                    const isCurrent = i === currentQuestionIndex;
+
+                    return (
+                      <div
+                        key={i}
+                        className={`h-9 w-9 text-xs font-bold rounded flex items-center justify-center border transition-all ${
+                          isCurrent
+                            ? "bg-blue-100 text-[#0b3d91] border-[#0b3d91] ring-2 ring-[#0b3d91]/20"
+                            : isAnswered
+                              ? "bg-green-500 text-white border-green-500 shadow-sm"
+                              : "bg-gray-100 text-gray-600 border-gray-200"
+                        }`}
+                      >
+                        {i + 1}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* LEGEND */}
+              <div className="border-t pt-3">
+                <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-2">
+                  Legend
+                </h4>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-gray-600 font-medium">
+                    <div className="w-3.5 h-3.5 rounded bg-green-500 border border-green-500" />
+                    <span>Answered</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-gray-600 font-medium">
+                    <div className="w-3.5 h-3.5 rounded bg-gray-100 border border-gray-200" />
+                    <span>Not Answered</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-gray-600 font-medium">
+                    <div className="w-3.5 h-3.5 rounded bg-blue-100 border border-[#0b3d91]" />
+                    <span>Active</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* FOOTER STATUS BAR */}
-      <footer className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-300 px-6 py-2 text-sm flex justify-between">
-        <div>
-          Answered: <span className="font-semibold">{answeredCount}</span>
-        </div>
-        <div>
-          Total Questions:{" "}
-          <span className="font-semibold">{totalQuestions}</span>
-        </div>
-      </footer>
+      {/* FOOTER STATUS BAR (Standard Exams Only) */}
+      {!isPaperCodeAssessment && (
+        <footer className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-300 px-6 py-2 text-sm flex justify-between">
+          <div>
+            Answered: <span className="font-semibold">{answeredCount}</span>
+          </div>
+          <div>
+            Total Questions:{" "}
+            <span className="font-semibold">{totalQuestions}</span>
+          </div>
+        </footer>
+      )}
       </>
       )}
 

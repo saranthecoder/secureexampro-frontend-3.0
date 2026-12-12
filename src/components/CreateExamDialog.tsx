@@ -126,8 +126,8 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
       setName: "Set A",
       title: "Set A: Implement Queue using Stacks",
       marks: 100,
-      paperMaxMarks: 50,
-      executionMaxMarks: 50,
+      paperMaxMarks: 0,
+      executionMaxMarks: 0,
       problemStatement: "Set A: Implement a Queue using two Stacks. Process incoming operation queries efficiently.",
       sampleInputOutput: "Input: Enqueue(10), Enqueue(20), Dequeue()\nOutput: Dequeued Element: 10",
       instructions: "1. Write logic on paper.\n2. Execute code in IDE.",
@@ -148,8 +148,8 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
       setName: "Set B",
       title: "Set B: Find Longest Palindromic Substring",
       marks: 100,
-      paperMaxMarks: 50,
-      executionMaxMarks: 50,
+      paperMaxMarks: 0,
+      executionMaxMarks: 0,
       problemStatement: "Set B: Given a string s, return the longest palindromic substring in s.",
       sampleInputOutput: "Input: 'babad'\nOutput: 'bab' or 'aba'",
       instructions: "1. Write logic on paper.\n2. Execute code in IDE.",
@@ -257,8 +257,8 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                 setName,
                 title: `${setName}: Online Coding Assessment`,
                 marks: 0,
-                paperMaxMarks: Number(row["Paper Logic Marks"] || 50),
-                executionMaxMarks: Number(row["Execution Output Marks"] || 50),
+                paperMaxMarks: 0,
+                executionMaxMarks: 0,
                 problemsMap: {},
                 problems: [],
                 testCases: []
@@ -440,28 +440,14 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
           "Title": "Set A: Queue Implementation Using Stacks",
           "Problem Statement": "Write paper logic and code implementation for Queue using two Stacks.",
           "Sample Input Output": "Input: Enqueue(10), Dequeue()\nOutput: 10",
-          "Instructions": "1. Write logic on paper.\n2. Execute code in IDE.",
-          "Paper Logic Marks": 50,
-          "Execution Output Marks": 50,
-          "Marks": 100,
-          "Test Case Input": "5\n1 10\n2",
-          "Expected Output": "10",
-          "Is Hidden": false,
-          "Weightage": 50
+          "Instructions": "1. Solve on paper during the allotted window."
         },
         {
           "Set Name": "Set B",
           "Title": "Set B: Binary Tree Level Order Traversal",
           "Problem Statement": "Write paper logic and code implementation for BFS Level Order Traversal.",
           "Sample Input Output": "Input: [3,9,20,null,null,15,7]\nOutput: [[3],[9,20],[15,7]]",
-          "Instructions": "1. Write logic on paper.\n2. Execute code in IDE.",
-          "Paper Logic Marks": 50,
-          "Execution Output Marks": 50,
-          "Marks": 100,
-          "Test Case Input": "3 9 20",
-          "Expected Output": "3 9 20",
-          "Is Hidden": false,
-          "Weightage": 50
+          "Instructions": "1. Solve on paper during the allotted window."
         }
       ];
     } else {
@@ -643,8 +629,8 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
               setName,
               title: `${setName}: Online Coding Assessment`,
               marks: 0,
-              paperMaxMarks: Number(row["Paper Logic Marks"] || 50),
-              executionMaxMarks: Number(row["Execution Output Marks"] || 50),
+              paperMaxMarks: 0,
+              executionMaxMarks: 0,
               problemsMap: {},
               problems: [],
               testCases: []
@@ -1336,8 +1322,8 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                       {
                         setName: `Set ${nextLetter}`,
                         marks: 100,
-                        paperMaxMarks: 50,
-                        executionMaxMarks: 50,
+                        paperMaxMarks: 0,
+                        executionMaxMarks: 0,
                         problems: [
                           {
                             title: `Problem 1`,
@@ -1678,17 +1664,17 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                       ...questionSets,
                       {
                         setName: `Set ${nextLetter}`,
-                        paperMaxMarks: 50,
-                        executionMaxMarks: 50,
+                        paperMaxMarks: 0,
+                        executionMaxMarks: 0,
                         problemStatement: `Set ${nextLetter} Problem 1: Describe coding problem here.`,
                         sampleInputOutput: "Input:\nOutput:",
-                        instructions: "1. Write logic on paper.\n2. Execute code in local IDE.",
+                        instructions: "1. Write solution on paper during the allotted panel window.",
                         problems: [
                           {
                             title: "Problem 1",
                             problemStatement: `Set ${nextLetter} Problem 1: Describe coding problem here.`,
                             sampleInputOutput: "Input:\nOutput:",
-                            instructions: "1. Write logic on paper.\n2. Execute code in local IDE."
+                            instructions: "1. Write solution on paper during the allotted panel window."
                           }
                         ]
                       }

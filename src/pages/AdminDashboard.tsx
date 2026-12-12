@@ -4,7 +4,6 @@ import { useNavigate } from "react-router-dom";
 import BASE_URL from "@/config/api";
 import axiosInstance from "@/config/axiosClient";
 import CreateExamDialog from "@/components/CreateExamDialog";
-import TrafficManagement from "@/components/TrafficManagement";
 import UsersManagement from "@/components/UsersManagement";
 import SetAllocationManagement from "@/components/SetAllocationManagement";
 import CodingQuestionBank from "@/components/coding/CodingQuestionBank";
@@ -48,7 +47,6 @@ import {
   RotateCcw,
   Code2,
   Sparkles,
-  Cpu,
   Layers,
   CheckSquare,
   Zap,
@@ -114,8 +112,6 @@ const AdminDashboard = () => {
     interviewHighScore: number;
     interviewPassRate: number;
     totalStudents: number;
-    totalServers: number;
-    onlineServers: number;
   }>({
     codingExams: [],
     codingTotalExams: 0,
@@ -136,8 +132,6 @@ const AdminDashboard = () => {
     interviewHighScore: 0,
     interviewPassRate: 0,
     totalStudents: 0,
-    totalServers: 0,
-    onlineServers: 0,
   });
 
   const isSystemAdmin = useMemo(() => {
@@ -163,7 +157,6 @@ const AdminDashboard = () => {
         interviewBankRes,
         interviewAnalyticsRes,
         studentsRes,
-        telemetryRes,
       ] = await Promise.allSettled([
         hasCodingAuth ? codingApi.listAdminExams() : Promise.resolve(null),
         hasCodingAuth ? codingApi.listBankQuestions({ includeArchived: false }) : Promise.resolve(null),
@@ -172,7 +165,6 @@ const AdminDashboard = () => {
         hasCodingAuth ? interviewApi.listQuestions({ includeArchived: false }) : Promise.resolve(null),
         hasCodingAuth ? interviewApi.getAdminAnalyticsOverview() : Promise.resolve(null),
         isSystemAdmin ? axiosInstance.get("/auth/students") : Promise.resolve(null),
-        isSystemAdmin ? axiosInstance.get("/traffic/telemetry-history") : Promise.resolve(null),
       ]);
 
       const cExams =
@@ -199,10 +191,6 @@ const AdminDashboard = () => {
         studentsRes.status === "fulfilled" && Array.isArray(studentsRes.value?.data)
           ? studentsRes.value.data
           : [];
-      const tServers =
-        telemetryRes.status === "fulfilled" && Array.isArray(telemetryRes.value?.data?.servers)
-          ? telemetryRes.value.data.servers
-          : [];
 
       setModuleStats({
         codingExams: cExams,
@@ -224,8 +212,6 @@ const AdminDashboard = () => {
         interviewHighScore: iOverview?.summary?.highestScorePercentage ?? 0,
         interviewPassRate: iOverview?.summary?.passRatePercentage ?? 0,
         totalStudents: sList.length,
-        totalServers: tServers.length,
-        onlineServers: tServers.filter((s: any) => s.isActive && s.status === "online").length,
       });
     } catch (err) {
       console.error("Failed to fetch dashboard cross-module stats:", err);
@@ -264,7 +250,7 @@ const AdminDashboard = () => {
       setLoading(false);
     }
   }, []);
-  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "paper_code" | "interviews" | "interview_analytics" | "monitoring" | "coding_bank" | "coding_reports" | "set_allocation" | "settings" | "profile" | "questions" | "analysis" | "traffic" | "users_mgmt">("dashboard");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "paper_code" | "interviews" | "interview_analytics" | "monitoring" | "coding_bank" | "coding_reports" | "set_allocation" | "settings" | "profile" | "questions" | "analysis" | "users_mgmt">("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
 
   // 📐 Sidebar Collapse & Targeted Component Refresh States
@@ -543,6 +529,94 @@ const AdminDashboard = () => {
     }
   };
 
+  const handleEnterManualPaperMarks = async (examCode: string, row: any) => {
+    if (!examCode || !row?.studentEmail) return;
+    const currentTotal = Number(row.totalMarks) > 0 ? Number(row.totalMarks) : 100;
+    const currentScore = Number(row.score) || 0;
+
+    const { value: formValues } = await Swal.fire({
+      title: "Enter Manual Paper Marks",
+      html: `
+        <div class="text-left space-y-3 text-sm">
+          <div class="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+            <div class="font-bold text-slate-800">${row.studentName || "Candidate"}</div>
+            <div class="text-slate-500 font-mono">${row.studentEmail}</div>
+            ${row.assignedSet ? `<div class="text-purple-700 font-bold mt-1">Assigned Set: ${row.assignedSet}</div>` : ""}
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Obtained Marks (after manual correction)</label>
+            <input id="swal-paper-score" type="number" min="0" step="0.5" value="${currentScore}" class="swal2-input" style="margin:0;width:100%" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Maximum Marks</label>
+            <input id="swal-paper-total" type="number" min="1" step="1" value="${currentTotal}" class="swal2-input" style="margin:0;width:100%" />
+          </div>
+        </div>
+      `,
+      focusConfirm: false,
+      showCancelButton: true,
+      confirmButtonText: "Save Marks",
+      confirmButtonColor: "#7c3aed",
+      preConfirm: () => {
+        const sVal = Number((document.getElementById("swal-paper-score") as HTMLInputElement)?.value);
+        const tVal = Number((document.getElementById("swal-paper-total") as HTMLInputElement)?.value);
+        if (Number.isNaN(sVal) || sVal < 0) {
+          Swal.showValidationMessage("Obtained marks must be 0 or greater");
+          return null;
+        }
+        if (Number.isNaN(tVal) || tVal <= 0) {
+          Swal.showValidationMessage("Maximum marks must be greater than 0");
+          return null;
+        }
+        if (sVal > tVal) {
+          Swal.showValidationMessage("Obtained marks cannot exceed Maximum marks");
+          return null;
+        }
+        return { score: sVal, totalMarks: tVal };
+      },
+    });
+
+    if (!formValues) return;
+
+    try {
+      const res = await fetch(
+        `${BASE_URL}/exam/paper-code/manual-marks/${examCode}/${encodeURIComponent(row.studentEmail)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(formValues),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        Swal.fire("Error", data.message || "Failed to save manual marks", "error");
+        return;
+      }
+
+      setAnalysisResults((prev) =>
+        prev.map((item) =>
+          (item.studentEmail || "").toLowerCase() === row.studentEmail.toLowerCase()
+            ? {
+                ...item,
+                score: formValues.score,
+                totalMarks: formValues.totalMarks,
+                manuallyCorrected: true,
+              }
+            : item
+        )
+      );
+      Swal.fire({
+        title: "Marks Saved",
+        text: `Updated ${row.studentName || row.studentEmail}: ${formValues.score} / ${formValues.totalMarks}`,
+        icon: "success",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Error", err?.message || "Network error saving manual marks", "error");
+    }
+  };
+
   const handleExportToExcel = () => {
     if (!viewingExamAnalysis || !analysisResults.length || !analysisStats) return;
 
@@ -670,7 +744,7 @@ const AdminDashboard = () => {
    </Row>
    <Row>
     <Cell><Data ss:Type="String">Pass Rate (&gt;=50%)</Data></Cell>
-    <Cell><Data ss:Type="String">${((analysisResults.filter(r => (r.score || 0) >= totalMarks * 0.5).length / analysisResults.length) * 100).toFixed(0)}%</Data></Cell>
+    <Cell><Data ss:Type="String">${totalMarks > 0 ? ((analysisResults.filter(r => (r.score || 0) >= (r.totalMarks || totalMarks) * 0.5).length / analysisResults.length) * 100).toFixed(0) : "0"}%</Data></Cell>
    </Row>
   </Table>
  </Worksheet>`;
@@ -705,7 +779,8 @@ const AdminDashboard = () => {
    </Row>`;
 
     analysisResults.forEach((r) => {
-      const pct = ((r.score / totalMarks) * 100).toFixed(1);
+      const rowTotal = Number(r.totalMarks) > 0 ? Number(r.totalMarks) : totalMarks;
+      const pct = rowTotal > 0 ? (((r.score || 0) / rowTotal) * 100).toFixed(1) : "0.0";
       const isTerminated = r.terminated;
       const isSuspicious = (r.tabSwitchCount || 0) > 3 || (r.faceWarningCount || 0) > 5;
       const statusStyle = isTerminated ? "Incorrect" : isSuspicious ? "Suspicious" : "Correct";
@@ -716,8 +791,8 @@ const AdminDashboard = () => {
     <Cell><Data ss:Type="String">${escapeXml(r.studentName)}</Data></Cell>
     <Cell><Data ss:Type="String">${escapeXml(r.studentEmail)}</Data></Cell>
     <Cell><Data ss:Type="String">${escapeXml(r.studentRollNumber || "N/A")}</Data></Cell>
-    <Cell><Data ss:Type="Number">${r.score}</Data></Cell>
-    <Cell><Data ss:Type="Number">${totalMarks}</Data></Cell>
+    <Cell><Data ss:Type="Number">${r.score || 0}</Data></Cell>
+    <Cell><Data ss:Type="Number">${rowTotal}</Data></Cell>
     <Cell><Data ss:Type="Number">${pct}</Data></Cell>
     <Cell ss:StyleID="${(r.tabSwitchCount || 0) > 2 ? "Incorrect" : "Default"}"><Data ss:Type="Number">${r.tabSwitchCount || 0}</Data></Cell>
     <Cell ss:StyleID="${(r.faceWarningCount || 0) > 4 ? "Incorrect" : "Default"}"><Data ss:Type="Number">${r.faceWarningCount || 0}</Data></Cell>
@@ -899,14 +974,33 @@ const AdminDashboard = () => {
   };
 
   const analysisStats = useMemo(() => {
-    if (!viewingExamAnalysis || !analysisResults.length || !viewingExamAnalysis.questions) return null;
+    if (!viewingExamAnalysis || !analysisResults.length) return null;
 
-    const scores = analysisResults.map((r) => r.score || 0);
-    const totalMarks = viewingExamAnalysis.questions.reduce((sum: number, q: any) => sum + (q.marks || 1), 0);
-    const avgScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-    const highestScore = Math.max(...scores);
+    const isPaperCodeExam =
+      viewingExamAnalysis.assessmentType === "paper_code" ||
+      viewingExamAnalysis.assessmentType === "coding_hybrid";
+    const questionsList = Array.isArray(viewingExamAnalysis.questions)
+      ? viewingExamAnalysis.questions
+      : [];
 
-    const questionStats = viewingExamAnalysis.questions.map((q: any) => {
+    if (!isPaperCodeExam && !questionsList.length) return null;
+
+    const scores = analysisResults.map((r) => Number(r.score) || 0);
+    const maxResultTotal = Math.max(...analysisResults.map((r) => Number(r.totalMarks) || 0), 0);
+    const totalMarks = isPaperCodeExam
+      ? maxResultTotal
+      : questionsList.reduce((sum: number, q: any) => sum + (q.marks || 1), 0);
+    const gradedResults = isPaperCodeExam
+      ? analysisResults.filter((r) => Boolean(r.manuallyCorrected) || Number(r.totalMarks) > 0)
+      : analysisResults;
+    const avgScore = gradedResults.length
+      ? gradedResults.reduce((sum, r) => sum + (Number(r.score) || 0), 0) / gradedResults.length
+      : 0;
+    const highestScore = gradedResults.length
+      ? Math.max(...gradedResults.map((r) => Number(r.score) || 0))
+      : 0;
+
+    const questionStats = questionsList.map((q: any) => {
       const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
       let correctAttempts = 0;
       let incorrectAttempts = 0;
@@ -1407,25 +1501,19 @@ const AdminDashboard = () => {
         .filter((email) => !dbEmails.has(email.toLowerCase()))
         .map((email) => {
           const candInfo = activeCands[email];
-          const paperScore = candInfo.paperLogicMarks || 0;
-          const execScore = candInfo.executionOutputMarks || 0;
-          const totalScore = paperScore + execScore;
 
           return {
             _id: `active-${email}`,
             studentName: candInfo.name || "Candidate",
             studentEmail: email,
             studentRollNumber: candInfo.rollNumber || "N/A",
-            score: totalScore > 0 ? totalScore : "In Progress",
-            paperLogicMarks: paperScore,
-            executionOutputMarks: execScore,
-            totalCodingScore: totalScore,
+            score: 0,
             assignedSet: candInfo.assignedSet || "",
-            allowLocalIdeSwitch: !!candInfo.allowLocalIdeSwitch,
+            allowLocalIdeSwitch: false,
             codingPhase: candInfo.codingPhase || "lobby",
-            positiveMarks: totalScore,
+            positiveMarks: 0,
             negativeMarks: 0,
-            totalMarks: 100,
+            totalMarks: 0,
             tabSwitchCount: candInfo.tabSwitchCount || 0,
             faceWarningCount: candInfo.faceWarningCount || 0,
             noiseWarningCount: candInfo.noiseWarningCount || 0,
@@ -1446,19 +1534,11 @@ const AdminDashboard = () => {
         const isSubmittedOrTerminated = !!r.submittedAt || !!r.terminated || r.codingPhase === "completed";
 
         if (candInfo && !isSubmittedOrTerminated) {
-          const paperScore = candInfo.paperLogicMarks !== undefined ? candInfo.paperLogicMarks : r.paperLogicMarks || 0;
-          const execScore = candInfo.executionOutputMarks !== undefined ? candInfo.executionOutputMarks : r.executionOutputMarks || 0;
-          const totalScore = paperScore + execScore;
-
           return {
             ...r,
             studentRollNumber: candInfo.rollNumber || r.studentRollNumber || "N/A",
             assignedSet: candInfo.assignedSet || r.assignedSet || "",
-            allowLocalIdeSwitch: candInfo.allowLocalIdeSwitch !== undefined ? !!candInfo.allowLocalIdeSwitch : !!r.allowLocalIdeSwitch,
-            paperLogicMarks: paperScore,
-            executionOutputMarks: execScore,
-            totalCodingScore: totalScore,
-            score: totalScore > 0 ? totalScore : (r.score || 0),
+            allowLocalIdeSwitch: false,
             codingPhase: candInfo.codingPhase || r.codingPhase || "lobby",
             isActive: true,
             isOffline: candInfo.isOffline
@@ -2338,16 +2418,6 @@ const AdminDashboard = () => {
                 {!isSidebarCollapsed && <span>Admin Profile</span>}
               </button>
 
-              {isSystemAdmin && (
-                <button
-                  onClick={() => navigate("/system-admin")}
-                  title="SSMS 3.0 System Admin Panel"
-                  className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-extrabold transition-all text-left bg-cyan-950/80 text-cyan-400 border border-cyan-800/60 hover:bg-cyan-900 hover:text-white shadow-md shadow-cyan-950/50 mt-1`}
-                >
-                  <Cpu className="h-4 w-4 shrink-0 text-cyan-400" />
-                  {!isSidebarCollapsed && <span>Traffic &amp; System Admin</span>}
-                </button>
-              )}
             </div>
           </div>
 
@@ -2419,10 +2489,8 @@ const AdminDashboard = () => {
                           ? "Question Bank Manager"
                           : activeTab === "analysis"
                             ? "Exam Performance Analysis"
-                            : activeTab === "traffic"
-                              ? "Traffic Control & Cluster Maintenance"
-                              : activeTab === "users_mgmt"
-                                ? "Examiners & Student Directory"
+                            : activeTab === "users_mgmt"
+                              ? "Examiners & Student Directory"
                                 : activeTab === "profile"
                                   ? "Admin Profile & Accounts"
                                   : "Platform Proctoring Controls"}
@@ -3083,36 +3151,36 @@ const AdminDashboard = () => {
                     </Button>
                   </div>
 
-                  {/* Compact SSMS 3.0 Cluster Card (System Admin Only) */}
+                  {/* Compact User Directory & Accounts Card (System Admin Only) */}
                   {isSystemAdmin && (
                     <div className="bg-slate-900 border border-slate-800 text-white rounded-xl p-3.5 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <Cpu className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
-                          <span className="text-xs font-bold truncate">SSMS 3.0 Cluster</span>
+                          <Users className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                          <span className="text-xs font-bold truncate">User &amp; Role Directory</span>
                         </div>
-                        <span className="text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded shrink-0">
-                          {moduleStats.onlineServers}/{moduleStats.totalServers || 1} ONLINE
+                        <span className="text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 px-1.5 py-0.5 rounded shrink-0">
+                          {moduleStats.totalStudents} STUDENTS
                         </span>
                       </div>
                       <p className="text-[10px] text-slate-400">
-                        Multi-node traffic balancing • {moduleStats.totalStudents} Students • {examinersList.length} Examiners
+                        Manage candidate credentials &amp; examiners • {examinersList.length} Examiners active
                       </p>
                       <div className="flex gap-2">
                         <Button
                           size="sm"
-                          onClick={() => setActiveTab("traffic")}
+                          onClick={() => setActiveTab("users_mgmt")}
                           className="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] h-7 rounded-lg"
                         >
-                          Traffic Nodes
+                          Manage Users
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setActiveTab("users_mgmt")}
+                          onClick={() => navigate("/system-admin")}
                           className="flex-1 border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] h-7 rounded-lg"
                         >
-                          Manage Users
+                          Admin Console
                         </Button>
                       </div>
                     </div>
@@ -4186,7 +4254,7 @@ const AdminDashboard = () => {
                       <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "analysis" ? "animate-spin" : ""}`} /> Refresh Analysis
                     </Button>
 
-                    {viewingExamAnalysis && analysisResults.length > 0 && !isPaperCodeType(viewingExamAnalysis.assessmentType) && (
+                    {viewingExamAnalysis && analysisResults.length > 0 && (
                       <>
                         <Button
                           onClick={handleExportToExcel}
@@ -4218,14 +4286,28 @@ const AdminDashboard = () => {
                   <div className="space-y-6">
                     {/* OVERVIEW SCORECARDS */}
                     {isPaperCodeType(viewingExamAnalysis.assessmentType) ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
                         <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
                           <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
                           <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
                         </div>
                         <div className="p-4 bg-white border border-purple-200 rounded-2xl shadow-sm border-l-4 border-l-purple-500">
-                          <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Paper Sharing Mode</div>
-                          <div className="text-sm font-black text-purple-800 mt-1">Panel-Only Set Distribution (No Marks / Execution)</div>
+                          <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Manual Correction Progress</div>
+                          <div className="text-2xl font-black text-purple-800 mt-1">
+                            {analysisResults.filter((r) => Boolean(r.manuallyCorrected) || Number(r.totalMarks) > 0).length} / {analysisResults.length}
+                          </div>
+                        </div>
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
+                          <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score (Graded)</div>
+                          <div className="text-2xl font-black text-indigo-600 mt-1">
+                            {analysisStats?.totalMarks ? `${analysisStats.avgScore} / ${analysisStats.totalMarks}` : "Pending"}
+                          </div>
+                        </div>
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
+                          <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score (Graded)</div>
+                          <div className="text-2xl font-black text-emerald-600 mt-1">
+                            {analysisStats?.totalMarks ? `${analysisStats.highestScore} / ${analysisStats.totalMarks}` : "Pending"}
+                          </div>
                         </div>
                       </div>
                     ) : (
@@ -4313,13 +4395,11 @@ const AdminDashboard = () => {
                                 <th className="px-4 py-3">Roll Number</th>
                                 <th className="px-4 py-3">Email</th>
                                 <th className="px-4 py-3 text-center">
-                                  {isPaperCodeType(viewingExamAnalysis.assessmentType) ? "Assigned Set" : "Score"}
+                                  {isPaperCodeType(viewingExamAnalysis.assessmentType) ? "Set & Manual Marks" : "Score"}
                                 </th>
                                 <th className="px-4 py-3 text-center">Behavior Logs (Tab/Face/Noise/FS/Net)</th>
                                 <th className="px-4 py-3 text-center">Proctor Status</th>
-                                {!isPaperCodeType(viewingExamAnalysis.assessmentType) && (
-                                  <th className="px-4 py-3 text-center">Mail Delivery</th>
-                                )}
+                                <th className="px-4 py-3 text-center">Mail Delivery</th>
                                 <th className="px-4 py-3 text-right">Actions</th>
                               </tr>
                             </thead>
@@ -4344,9 +4424,22 @@ const AdminDashboard = () => {
                                     <td className="px-4 py-2.5 font-semibold text-slate-650 uppercase tracking-wider">{r.studentRollNumber || "N/A"}</td>
                                     <td className="px-4 py-2.5 font-mono text-slate-400">{r.studentEmail}</td>
                                     <td className="px-4 py-2.5 text-center font-black text-indigo-600">
-                                      {isPaperCodeType(viewingExamAnalysis.assessmentType)
-                                        ? (r.assignedSet || "Assigned")
-                                        : `${r.score} / ${analysisStats?.totalMarks}`}
+                                      {isPaperCodeType(viewingExamAnalysis.assessmentType) ? (
+                                        <div className="flex flex-col items-center gap-0.5">
+                                          <span className="text-[10px] font-bold text-purple-700">{r.assignedSet || "Assigned"}</span>
+                                          {r.manuallyCorrected || Number(r.totalMarks) > 0 ? (
+                                            <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black px-2 py-0">
+                                              {r.score || 0} / {r.totalMarks} Marks
+                                            </Badge>
+                                          ) : (
+                                            <Badge className="bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold px-2 py-0">
+                                              Pending Correction
+                                            </Badge>
+                                          )}
+                                        </div>
+                                      ) : (
+                                        `${r.score} / ${analysisStats?.totalMarks}`
+                                      )}
                                     </td>
                                     <td className="px-4 py-2.5 text-center font-semibold text-slate-550 text-[10px]">
                                        Tab: <span className={r.tabSwitchCount > 0 ? "text-amber-600" : ""}>{r.tabSwitchCount || 0}</span> | Face: <span className={r.faceWarningCount > 0 ? "text-amber-650" : ""}>{r.faceWarningCount || 0}</span> | Noise: <span className={r.noiseWarningCount > 0 ? "text-amber-650" : ""}>{r.noiseWarningCount || 0}</span> | FS: <span className={r.fullScreenExitCount > 0 ? "text-amber-650" : ""}>{r.fullScreenExitCount || 0}</span> | Net: <span className={r.internetIssueCount > 0 ? "text-amber-650" : ""}>{r.internetIssueCount || 0}</span>
@@ -4360,21 +4453,29 @@ const AdminDashboard = () => {
                                         <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5">Completed</Badge>
                                       )}
                                     </td>
-                                    {!isPaperCodeType(viewingExamAnalysis.assessmentType) && (
-                                      <td className="px-4 py-2.5 text-center">
-                                        {r.isEmailed ? (
-                                          <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
-                                            <Mail className="h-2.5 w-2.5 text-emerald-650" /> Sent
-                                          </Badge>
-                                        ) : (
-                                          <Badge className="bg-slate-50 text-slate-500 border border-slate-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
-                                            <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
-                                          </Badge>
-                                        )}
-                                      </td>
-                                    )}
+                                    <td className="px-4 py-2.5 text-center">
+                                      {r.isEmailed ? (
+                                        <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
+                                          <Mail className="h-2.5 w-2.5 text-emerald-650" /> Sent
+                                        </Badge>
+                                      ) : (
+                                        <Badge className="bg-slate-50 text-slate-500 border border-slate-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
+                                          <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
+                                        </Badge>
+                                      )}
+                                    </td>
                                     <td className="px-4 py-2.5 text-right">
                                       <div className="flex gap-1.5 justify-end">
+                                        {isPaperCodeType(viewingExamAnalysis.assessmentType) && (
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="h-7 px-2 text-[10px] gap-1 font-bold border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 rounded-lg flex items-center shadow-sm"
+                                            onClick={() => handleEnterManualPaperMarks(selectedExamCodeForAnalysis, r)}
+                                          >
+                                            <Edit2 className="h-3 w-3" /> {r.manuallyCorrected || Number(r.totalMarks) > 0 ? "Edit Marks" : "Enter Marks"}
+                                          </Button>
+                                        )}
                                         {r.isActive && !r.terminated && (
                                           <Button
                                             variant="destructive"
@@ -4394,16 +4495,14 @@ const AdminDashboard = () => {
                                         >
                                           <Eye className="h-3 w-3" /> View Answers
                                         </Button>
-                                        {!isPaperCodeType(viewingExamAnalysis.assessmentType) && (
-                                          <Button
-                                            variant="outline"
-                                            size="sm"
-                                            className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-emerald-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
-                                            onClick={() => handleManualSendEmail(selectedExamCodeForAnalysis, r.studentEmail)}
-                                          >
-                                            <Mail className="h-3 w-3" /> Send Mail
-                                          </Button>
-                                        )}
+                                        <Button
+                                          variant="outline"
+                                          size="sm"
+                                          className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-emerald-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
+                                          onClick={() => handleManualSendEmail(selectedExamCodeForAnalysis, r.studentEmail)}
+                                        >
+                                          <Mail className="h-3 w-3" /> Send Mail
+                                        </Button>
                                         <Button
                                           variant="outline"
                                           size="sm"
@@ -4604,8 +4703,6 @@ const AdminDashboard = () => {
             <InterviewAnalyticsDashboard />
           ) : activeTab === "coding_reports" ? (
             <CodingAdminReports />
-          ) : activeTab === "traffic" ? (
-            <TrafficManagement />
           ) : activeTab === "users_mgmt" ? (
             <UsersManagement />
           ) : activeTab === "profile" ? (
