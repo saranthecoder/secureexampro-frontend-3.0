@@ -1134,13 +1134,20 @@ const ExamPage = () => {
 
   const activeCodingProblem = codingProblems[currentCodingProblemIndex] || codingProblems[0];
 
+  const hasOnlyDummyCodingQuestion =
+    Array.isArray(exam?.questions) &&
+    exam.questions.length === 1 &&
+    /coding question set/i.test(exam.questions[0]?.question || "");
+
   const isPaperCodeAssessment =
     exam?.assessmentType === "coding_hybrid" ||
     exam?.assessmentType === "paper_code" ||
     (exam?.assessmentType !== "online_coding" &&
       Array.isArray(exam?.questionSets) &&
       exam.questionSets.length > 0 &&
-      (!Array.isArray(exam?.questions) || exam.questions.length === 0));
+      (!Array.isArray(exam?.questions) ||
+        exam.questions.length === 0 ||
+        hasOnlyDummyCodingQuestion));
 
   const duration = useMemo(() => {
     if (!isPaperCodeAssessment) return exam?.duration ?? 0;
@@ -1521,14 +1528,30 @@ const ExamPage = () => {
           <div className="mb-6 inline-flex rounded-full bg-success/10 p-4 text-success">
             <Shield className="h-10 w-10" />
           </div>
-          <h1 className="mb-2 text-3xl font-bold">Exam Submitted</h1>
+          <h1 className="mb-2 text-3xl font-bold">
+            {isPaperCodeAssessment ? "Question Paper Session Closed" : "Exam Submitted"}
+          </h1>
           <p className="mb-6 text-muted-foreground">{exam.title}</p>
 
           <div className="mb-8 rounded-xl border bg-card p-6 shadow-card">
-            <p className="text-sm text-muted-foreground">Answered</p>
-            <p className="mt-1 text-3xl font-bold">
-              {answeredCount}/{totalQuestions}
-            </p>
+            {isPaperCodeAssessment ? (
+              <>
+                <p className="text-sm text-muted-foreground">Assigned Question Set</p>
+                <p className="mt-1 text-2xl font-bold text-purple-600">
+                  {assignedSet || "Panel Shared"}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">
+                  Manual paper correction marks will be updated by your examiner.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">Answered</p>
+                <p className="mt-1 text-3xl font-bold">
+                  {answeredCount}/{totalQuestions}
+                </p>
+              </>
+            )}
 
             <div className="mt-4 text-sm">
               Tab Switches:{" "}
@@ -1938,7 +1961,12 @@ const ExamPage = () => {
                   Code: {exam.examCode}
                 </Badge>
                 <span className="text-xs text-slate-500 flex items-center gap-1">
-                  <Clock className="h-3.5 w-3.5 animate-pulse text-blue-600" /> {exam.duration} Minutes
+                  <Clock className="h-3.5 w-3.5 animate-pulse text-blue-600" />{" "}
+                  {isPaperCodeAssessment
+                    ? duration > 0
+                      ? `${duration} Minutes`
+                      : "Timer & Admin Controlled"
+                    : `${exam.duration} Minutes`}
                 </span>
                 {exam.startTime && (
                   <span className="text-xs text-slate-400 font-medium">
@@ -2001,26 +2029,52 @@ const ExamPage = () => {
 
             {/* Instructions Cards */}
             <div className="space-y-4 text-left">
-              <h3 className="font-bold text-slate-900 text-sm">Rules & Pacing Guidelines</h3>
+              <h3 className="font-bold text-slate-900 text-sm">Rules &amp; Pacing Guidelines</h3>
               <div className="grid gap-3 text-xs">
-                
-                {/* Dynamic Structure Card */}
-                <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1">
-                  <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <FileText className="h-3.5 w-3.5 text-blue-600" />
-                    Question Paper Structure
-                  </div>
-                  <p className="text-slate-500 leading-relaxed text-[11px]">
-                    This test contains <strong>{exam.questions?.length || 0} questions</strong> across <strong>{sections.length} sections</strong>, with a total weight of <strong>{totalMarks} marks</strong>:
-                  </p>
-                  <div className="flex flex-wrap gap-1.5 mt-1.5">
-                    {questionTypesCount.MCQ > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.MCQ} Single Option (MCQ)</span>}
-                    {questionTypesCount.MSQ > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.MSQ} Multi-Correct (MSQ)</span>}
-                    {questionTypesCount.FIB > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.FIB} Blanks (FIB)</span>}
-                    {questionTypesCount.NUM > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.NUM} Numerical</span>}
-                    {questionTypesCount.DES > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.DES} Descriptive</span>}
-                  </div>
-                </div>
+
+                {isPaperCodeAssessment ? (
+                  <>
+                    <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-xl space-y-1">
+                      <div className="font-bold text-purple-900 flex items-center gap-1.5">
+                        <FileText className="h-3.5 w-3.5 text-purple-600" />
+                        Secure Question Paper Panel Mode ({exam.questionSets?.length || 1} Sets)
+                      </div>
+                      <p className="text-purple-800 leading-relaxed text-[11px]">
+                        Your assigned question paper ({assignedSet ? <strong>{assignedSet}</strong> : "awaiting examiner lobby allocation"}) will open inside the secure lockdown panel. There are no MCQ options or code execution in this round.
+                      </p>
+                    </div>
+
+                    <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1">
+                      <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 text-blue-600" />
+                        Paper Window &amp; Automatic Closure
+                      </div>
+                      <p className="text-slate-500 leading-relaxed text-[11px]">
+                        Write your answers on the physical answer sheet provided. The question paper panel closes automatically when the allotted time expires or when closed by the administrator.
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Dynamic Structure Card */}
+                    <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1">
+                      <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                        <FileText className="h-3.5 w-3.5 text-blue-600" />
+                        Question Paper Structure
+                      </div>
+                      <p className="text-slate-500 leading-relaxed text-[11px]">
+                        This test contains <strong>{exam.questions?.length || 0} questions</strong> across <strong>{sections.length} sections</strong>, with a total weight of <strong>{totalMarks} marks</strong>:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 mt-1.5">
+                        {questionTypesCount.MCQ > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.MCQ} Single Option (MCQ)</span>}
+                        {questionTypesCount.MSQ > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.MSQ} Multi-Correct (MSQ)</span>}
+                        {questionTypesCount.FIB > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.FIB} Blanks (FIB)</span>}
+                        {questionTypesCount.NUM > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.NUM} Numerical</span>}
+                        {questionTypesCount.DES > 0 && <span className="bg-white border border-slate-200 px-2 py-0.5 rounded text-[10px] font-bold text-slate-650">{questionTypesCount.DES} Descriptive</span>}
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1.5">
                   <div className="font-bold text-slate-800 flex items-center gap-1.5">
@@ -2036,7 +2090,7 @@ const ExamPage = () => {
                   </ul>
                 </div>
 
-                {hasNegativeMarking && (
+                {!isPaperCodeAssessment && hasNegativeMarking && (
                   <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-1">
                     <div className="font-bold text-red-800 flex items-center gap-1.5">
                       <AlertTriangle className="h-3.5 w-3.5 text-red-650" />
@@ -2048,20 +2102,22 @@ const ExamPage = () => {
                   </div>
                 )}
 
-                <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1">
-                  <div className="font-bold text-slate-800 flex items-center gap-1.5">
-                    <Clock className="h-3.5 w-3.5 text-blue-600" />
-                    Forward-Only Sequential Navigation
+                {!isPaperCodeAssessment && (
+                  <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1">
+                    <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-blue-600" />
+                      Forward-Only Sequential Navigation
+                    </div>
+                    <p className="text-slate-500 leading-relaxed text-[11px]">
+                      You can only progress forward. Backward navigation to previous questions is disabled. Once a section is submitted, it is locked.
+                    </p>
                   </div>
-                  <p className="text-slate-500 leading-relaxed text-[11px]">
-                    You can only progress forward. Backward navigation to previous questions is disabled. Once a section is submitted, it is locked.
-                  </p>
-                </div>
+                )}
 
               </div>
 
               {/* Section Sequence Flowchart */}
-              {sections && sections.length > 0 && (
+              {!isPaperCodeAssessment && sections && sections.length > 0 && (
                 <div className="space-y-2 pt-2">
                   <span className="text-[11px] font-bold text-slate-400 uppercase tracking-widest block text-left">Drive Section Roadmap</span>
                   <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 p-2.5 border border-slate-200/60 rounded-xl text-[10px] font-bold text-slate-500 justify-start">
