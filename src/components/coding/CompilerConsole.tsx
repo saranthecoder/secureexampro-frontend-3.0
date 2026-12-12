@@ -1,0 +1,499 @@
+import React from "react";
+import {
+  Play,
+  Loader2,
+  Terminal,
+  AlertTriangle,
+  Activity,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Cpu,
+  Trash2,
+  Send,
+  Lock,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  CodingExecutionResult,
+  CodingSampleTestCase,
+  CodingSubmissionRecord,
+  CodingSubmissionResultItem,
+  CodingSubmissionSummary,
+} from "@/types/coding";
+
+export type ConsoleTab = "input" | "output" | "compile_error" | "details" | "submission";
+
+interface CompilerConsoleProps {
+  activeTab: ConsoleTab;
+  onTabChange: (tab: ConsoleTab) => void;
+  stdin: string;
+  onStdinChange: (val: string) => void;
+  sampleTestCases?: CodingSampleTestCase[];
+  isRunning: boolean;
+  isSubmittingCode?: boolean;
+  result: CodingExecutionResult | null;
+  submissionOutcome?: {
+    submission: CodingSubmissionRecord;
+    results: CodingSubmissionResultItem[];
+    summary?: CodingSubmissionSummary;
+  } | null;
+  networkError: string | null;
+  onRunCode: () => void;
+  onSubmitCode?: () => void;
+  onClear: () => void;
+  actionsLocked?: boolean;
+}
+
+export const CompilerConsole: React.FC<CompilerConsoleProps> = ({
+  activeTab,
+  onTabChange,
+  stdin,
+  onStdinChange,
+  sampleTestCases = [],
+  isRunning,
+  isSubmittingCode = false,
+  result,
+  submissionOutcome = null,
+  networkError,
+  onRunCode,
+  onSubmitCode,
+  onClear,
+  actionsLocked = false,
+}) => {
+  const hasCompileError = !!(
+    (result && result.verdict === "CE" && result.compileOutput) ||
+    (submissionOutcome && submissionOutcome.submission.verdict === "CE" && submissionOutcome.submission.compileOutput)
+  );
+  const activeCompileOutput =
+    submissionOutcome?.submission.verdict === "CE"
+      ? submissionOutcome.submission.compileOutput
+      : result?.compileOutput || "";
+
+  const hasRuntimeOrStderr = !!(
+    result &&
+    (result.stderr || result.verdict === "TLE" || result.verdict === "MLE" || result.verdict === "RE")
+  );
+  const busy = isRunning || isSubmittingCode;
+
+  return (
+    <div className="flex flex-col h-full min-h-0 bg-[#0d1117] text-slate-200 font-sans">
+      {/* Console Header & Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-[#161b22] border-b border-slate-700 px-3 py-1.5">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => onTabChange("input")}
+            className={`px-3 py-1 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+              activeTab === "input"
+                ? "text-white border-emerald-500"
+                : "text-slate-400 border-transparent hover:text-white"
+            }`}
+          >
+            Input
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTabChange("output")}
+            className={`px-3 py-1 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === "output"
+                ? "text-white border-emerald-500"
+                : "text-slate-400 border-transparent hover:text-white"
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            Output
+            {result && result.verdict === "OK" && <span className="w-2 h-2 rounded-full bg-emerald-400" />}
+          </button>
+
+          {onSubmitCode && (
+            <button
+              type="button"
+              onClick={() => onTabChange("submission")}
+              className={`px-3 py-1 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                activeTab === "submission"
+                  ? "text-white border-cyan-500"
+                  : "text-slate-400 border-transparent hover:text-white"
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400" />
+              Test Results
+              {submissionOutcome && (
+                <span
+                  className={`px-1.5 rounded text-[10px] font-mono ${
+                    submissionOutcome.submission.verdict === "AC"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-amber-500/20 text-amber-300"
+                  }`}
+                >
+                  {submissionOutcome.submission.verdict}
+                </span>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onTabChange("compile_error")}
+            className={`px-3 py-1 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === "compile_error"
+                ? "text-white border-red-500"
+                : "text-slate-400 border-transparent hover:text-white"
+            }`}
+          >
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+            Compilation Error
+            {hasCompileError && (
+              <span className="bg-red-500/20 text-red-300 border border-red-500/40 px-1.5 rounded text-[10px]">
+                1
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTabChange("details")}
+            className={`px-3 py-1 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === "details"
+                ? "text-white border-blue-500"
+                : "text-slate-400 border-transparent hover:text-white"
+            }`}
+          >
+            <Activity className="h-3.5 w-3.5 text-blue-400" />
+            Execution Details
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            onClick={onClear}
+            disabled={busy}
+            variant="ghost"
+            className="h-7 px-2 text-[11px] text-slate-400 hover:text-white hover:bg-slate-800 gap-1"
+          >
+            <Trash2 className="h-3 w-3" /> Clear
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            onClick={onRunCode}
+            disabled={busy || actionsLocked}
+            className="h-7 px-3 text-xs font-bold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-emerald-300 gap-1.5 rounded-md"
+          >
+            {isRunning ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                Running...
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5" />
+                Run Code
+              </>
+            )}
+          </Button>
+
+          {onSubmitCode && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={onSubmitCode}
+              disabled={busy || actionsLocked}
+              className="h-7 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5 rounded-md shadow-sm"
+            >
+              {isSubmittingCode ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Evaluating...
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" />
+                  Submit Code
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Loading Indicator Strip */}
+      {busy && (
+        <div className="bg-blue-950/60 border-b border-blue-800/60 px-3 py-1.5 text-xs text-blue-300 flex items-center gap-2">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-400" />
+          <span>
+            {isSubmittingCode
+              ? "Compiling & evaluating against sample and hidden test cases..."
+              : "Compiling Java source and executing in isolated sandbox..."}
+          </span>
+        </div>
+      )}
+
+      {/* Tab Body */}
+      <div className="flex-1 overflow-y-auto p-3 min-h-0">
+        {activeTab === "input" && (
+          <div className="flex flex-col h-full gap-2">
+            {sampleTestCases.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 font-semibold">Load Sample Input:</span>
+                {sampleTestCases.map((tc, idx) => (
+                  <button
+                    key={tc._id || idx}
+                    type="button"
+                    onClick={() => onStdinChange(tc.input || "")}
+                    className="text-[11px] font-mono bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 px-2 py-0.5 rounded"
+                  >
+                    Sample #{idx + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+            <textarea
+              value={stdin}
+              onChange={(e) => onStdinChange(e.target.value)}
+              placeholder="Enter custom standard input (stdin) for your Java Scanner..."
+              className="flex-1 w-full min-h-[100px] bg-[#161b22] border border-slate-700 rounded-lg p-2.5 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-none"
+            />
+          </div>
+        )}
+
+        {activeTab === "output" && (
+          <div className="space-y-3 font-mono text-xs">
+            {networkError && (
+              <div className="p-3 rounded-lg bg-red-950/50 border border-red-800 text-red-300">
+                {networkError}
+              </div>
+            )}
+
+            {!result && !networkError && !busy && (
+              <div className="text-slate-500 py-4 text-center font-sans">
+                Click <strong>Run Code</strong> to test against custom input, or <strong>Submit Code</strong> for full grading.
+              </div>
+            )}
+
+            {result && (
+              <>
+                <div className="flex items-center justify-between">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-bold ${
+                      result.verdict === "OK"
+                        ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                        : "bg-red-500/15 text-red-300 border border-red-500/30"
+                    }`}
+                  >
+                    {result.verdict === "OK" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+                    {result.statusDescription}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {result.executionTimeMs} ms • {result.memoryKb} KB
+                  </span>
+                </div>
+
+                {result.verdict === "CE" ? (
+                  <div className="p-3 rounded-lg bg-red-950/40 border border-red-800/60 text-red-300 whitespace-pre-wrap">
+                    Compilation failed. Check the <strong>Compilation Error</strong> tab for compiler diagnostics.
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-slate-400 mb-1 font-sans font-bold">
+                        Standard Output (stdout)
+                      </div>
+                      <pre className="p-3 rounded-lg bg-[#161b22] border border-slate-800 text-emerald-200 whitespace-pre-wrap break-words min-h-[60px]">
+                        {result.stdout ? result.stdout : "(No standard output)"}
+                      </pre>
+                    </div>
+
+                    {hasRuntimeOrStderr && (
+                      <div>
+                        <div className="text-[10px] uppercase tracking-wider text-red-400 mb-1 font-sans font-bold">
+                          Runtime / Standard Error (stderr)
+                        </div>
+                        <pre className="p-3 rounded-lg bg-red-950/40 border border-red-800/60 text-red-300 whitespace-pre-wrap break-words">
+                          {result.stderr || "Process terminated abnormally."}
+                        </pre>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {activeTab === "submission" && (
+          <div className="space-y-3 text-xs">
+            {!submissionOutcome ? (
+              <div className="text-slate-500 py-4 text-center">
+                Click <strong>Submit Code</strong> to evaluate against all sample and hidden test cases.
+              </div>
+            ) : (() => {
+              const sub = submissionOutcome.submission;
+              const totalCases =
+                submissionOutcome.summary?.totalTestCases ??
+                sub.sampleTotal + sub.hiddenTotal;
+              const passedCases =
+                submissionOutcome.summary?.passedTestCases ??
+                sub.samplePassed + sub.hiddenPassed;
+              const failedCases =
+                submissionOutcome.summary?.failedTestCases ??
+                Math.max(0, totalCases - passedCases);
+              const verdictLabel =
+                submissionOutcome.summary?.verdictLabel ?? sub.verdict;
+              const memKb = submissionOutcome.summary?.memoryKb ?? sub.memoryKb ?? 0;
+
+              return (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 p-3 rounded-lg bg-[#161b22] border border-slate-800">
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block font-bold">Final Verdict</span>
+                      <span
+                        className={`inline-block mt-0.5 px-2 py-0.5 rounded font-mono font-bold text-xs ${
+                          sub.verdict === "AC"
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                            : "bg-red-500/20 text-red-300 border border-red-500/30"
+                        }`}
+                      >
+                        {sub.verdict} ({verdictLabel})
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block font-bold">Score</span>
+                      <strong className="font-mono text-white text-sm">{sub.scoreAwarded} / {sub.maxMarks}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block font-bold">Total Cases</span>
+                      <strong className="font-mono text-white text-sm">{totalCases}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block font-bold">Passed / Failed</span>
+                      <strong className="font-mono text-sm">
+                        <span className="text-emerald-400">{passedCases}</span>
+                        {" / "}
+                        <span className="text-red-400">{failedCases}</span>
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block font-bold">Exec Time</span>
+                      <strong className="font-mono text-white text-sm">{sub.executionTimeMs} ms</strong>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block font-bold">Memory</span>
+                      <strong className="font-mono text-white text-sm">
+                        {memKb > 0 ? `${(memKb / 1024).toFixed(2)} MB` : "N/A"}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {submissionOutcome.results.map((r, idx) => (
+                      <div
+                        key={r._id || idx}
+                        className={`p-2.5 rounded-lg border font-mono text-[11px] space-y-1 ${
+                          r.passed
+                            ? "bg-emerald-950/25 border-emerald-800/50 text-emerald-200"
+                            : "bg-red-950/25 border-red-800/50 text-red-200"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold flex items-center gap-1.5">
+                            {r.passed ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <XCircle className="h-3.5 w-3.5 text-red-400" />
+                            )}
+                            {r.isHidden ? (
+                              <span className="flex items-center gap-1">
+                                <Lock className="h-3 w-3" /> Hidden Case #{idx + 1}
+                              </span>
+                            ) : (
+                              `Sample Case #${idx + 1}`
+                            )}
+                          </span>
+                          <span>
+                            {r.status} • {r.marksAwarded}/{r.maxMarks}m • {r.executionTimeMs}ms
+                          </span>
+                        </div>
+                        {!r.isHidden && !r.passed && (
+                          <div className="text-[10px] text-slate-300 pt-1 space-y-0.5">
+                            {r.expectedOutput !== undefined && <div>Expected: {r.expectedOutput}</div>}
+                            {r.actualOutput !== undefined && <div>Actual: {r.actualOutput || "(empty)"}</div>}
+                            {r.errorOutput && <div className="text-red-300">Error: {r.errorOutput}</div>}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        )}
+
+        {activeTab === "compile_error" && (
+          <div className="font-mono text-xs">
+            {hasCompileError ? (
+              <pre className="p-3 rounded-lg bg-red-950/40 border border-red-800/60 text-red-300 whitespace-pre-wrap break-words">
+                {activeCompileOutput}
+              </pre>
+            ) : (
+              <div className="text-slate-500 py-4 text-center font-sans">No compilation errors.</div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "details" && (
+          <div className="space-y-3 text-xs">
+            {!result && !submissionOutcome ? (
+              <div className="text-slate-500 py-4 text-center">
+                Execution metrics will appear here after running or submitting your code.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-lg bg-[#161b22] border border-slate-800">
+                  <span className="text-[10px] uppercase text-slate-400 block font-bold">Status</span>
+                  <strong className="text-sm font-mono text-white">
+                    {submissionOutcome?.submission.verdict || result?.verdict}
+                  </strong>
+                </div>
+
+                <div className="p-3 rounded-lg bg-[#161b22] border border-slate-800">
+                  <span className="text-[10px] uppercase text-slate-400 flex items-center gap-1 font-bold">
+                    <Clock className="h-3 w-3 text-blue-400" /> Execution Time
+                  </span>
+                  <strong className="text-sm font-mono text-white">
+                    {submissionOutcome?.submission.executionTimeMs ?? result?.executionTimeMs ?? 0} ms
+                  </strong>
+                </div>
+
+                <div className="p-3 rounded-lg bg-[#161b22] border border-slate-800">
+                  <span className="text-[10px] uppercase text-slate-400 flex items-center gap-1 font-bold">
+                    <Cpu className="h-3 w-3 text-purple-400" /> Peak Memory
+                  </span>
+                  <strong className="text-sm font-mono text-white">
+                    {(submissionOutcome?.submission.memoryKb ?? result?.memoryKb ?? 0) > 0
+                      ? `${(((submissionOutcome?.submission.memoryKb ?? result?.memoryKb ?? 0)) / 1024).toFixed(2)} MB`
+                      : "N/A"}
+                  </strong>
+                </div>
+
+                <div className="p-3 rounded-lg bg-[#161b22] border border-slate-800">
+                  <span className="text-[10px] uppercase text-slate-400 block font-bold">Engine</span>
+                  <strong className="text-sm font-mono text-cyan-300">
+                    {result?.provider === "judge0" ? "Judge0 Sandbox" : "Isolated JDK 21 Sandbox"}
+                  </strong>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default CompilerConsole;

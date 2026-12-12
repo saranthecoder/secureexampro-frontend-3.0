@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   Users,
   UserPlus,
@@ -30,12 +30,32 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { CardListSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
 import Swal from "sweetalert2";
 import axiosInstance from "@/config/axiosClient";
 import * as XLSX from "xlsx";
 
-export const UsersManagement: React.FC = () => {
-  const [activeSubTab, setActiveSubTab] = useState<"examiners" | "students" | "bulk">("examiners");
+interface UsersManagementProps {
+  activeSection?: "examiners" | "students" | "bulk";
+  hideSectionHeader?: boolean;
+  onCountsChange?: (counts: { examiners: number; students: number }) => void;
+}
+
+export const UsersManagement: React.FC<UsersManagementProps> = ({
+  activeSection,
+  hideSectionHeader = false,
+  onCountsChange,
+}) => {
+  const [activeSubTab, setActiveSubTab] = useState<"examiners" | "students" | "bulk">(
+    activeSection || "examiners"
+  );
+  const [loadingUsers, setLoadingUsers] = useState(true);
+
+  useEffect(() => {
+    if (activeSection) {
+      setActiveSubTab(activeSection);
+    }
+  }, [activeSection]);
 
   // Examiners list & form state
   const [examiners, setExaminers] = useState<any[]>([]);
@@ -47,6 +67,8 @@ export const UsersManagement: React.FC = () => {
   // Students list state
   const [students, setStudents] = useState<any[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
+  const [currentPage, setCurrentPage] = useState(1);
+  const PAGE_SIZE = 50;
   const [showAllPins, setShowAllPins] = useState(false);
   const [visiblePinsMap, setVisiblePinsMap] = useState<Record<string, boolean>>({});
 
@@ -330,15 +352,21 @@ export const UsersManagement: React.FC = () => {
   };
 
   const fetchUsers = async () => {
+    setLoadingUsers(true);
     try {
       const [exRes, stRes] = await Promise.all([
         axiosInstance.get("/auth/examiners"),
         axiosInstance.get("/auth/students"),
       ]);
-      setExaminers(exRes.data || []);
-      setStudents(stRes.data || []);
+      const exList = exRes.data || [];
+      const stList = stRes.data || [];
+      setExaminers(exList);
+      setStudents(stList);
+      onCountsChange?.({ examiners: exList.length, students: stList.length });
     } catch (err) {
       console.error("Failed to load user management data", err);
+    } finally {
+      setLoadingUsers(false);
     }
   };
 
@@ -420,57 +448,74 @@ export const UsersManagement: React.FC = () => {
     }
   };
 
-  const filteredStudents = students.filter(
-    (s) =>
-      (s.name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (s.registerId || s.rollNumber || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (s.email || "").toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredStudents = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        (s.name || "").toLowerCase().includes(q) ||
+        (s.registerId || s.rollNumber || "").toLowerCase().includes(q) ||
+        (s.email || "").toLowerCase().includes(q)
+    );
+  }, [students, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredStudents.slice(start, start + PAGE_SIZE);
+  }, [filteredStudents, safePage]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm]);
 
   return (
     <div className="space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-slate-900 text-white p-6 rounded-2xl border border-slate-800 shadow-xl">
-        <div>
-          <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs uppercase tracking-wider mb-1">
-            <Users className="h-4 w-4" /> Multi-Role User Directory & Bulk Student Provisioning
+      {/* Top Header (Hidden when split into separate sidebar sections) */}
+      {!hideSectionHeader && (
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 shadow-lg">
+          <div>
+            <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs uppercase tracking-wider mb-1">
+              <Users className="h-4 w-4" /> Multi-Role User Directory &amp; Bulk Student Provisioning
+            </div>
+            <h2 className="text-xl font-black tracking-tight text-white">
+              Examiners, Student Accounts &amp; PIN Administration
+            </h2>
+            <p className="text-xs text-slate-400 mt-1 max-w-2xl">
+              Create examiner personnel accounts, view registered candidates, and bulk import student records with initial 6-digit PINs.
+            </p>
           </div>
-          <h2 className="text-2xl font-black tracking-tight text-white">
-            Examiners, Student Accounts & PIN Administration
-          </h2>
-          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-            Create examiner personnel accounts, view registered candidates, and bulk import student records with initial 6-digit PINs.
-          </p>
-        </div>
 
-        {/* Sub-tab Toggle */}
-        <div className="flex bg-slate-800 p-1 rounded-xl border border-slate-700">
-          <button
-            onClick={() => setActiveSubTab("examiners")}
-            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeSubTab === "examiners" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"
-            }`}
-          >
-            Examiners ({examiners.length})
-          </button>
-          <button
-            onClick={() => setActiveSubTab("students")}
-            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeSubTab === "students" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"
-            }`}
-          >
-            Students ({students.length})
-          </button>
-          <button
-            onClick={() => setActiveSubTab("bulk")}
-            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
-              activeSubTab === "bulk" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
-            }`}
-          >
-            Bulk Student Import
-          </button>
+          {/* Sub-tab Toggle */}
+          <div className="flex bg-slate-800 p-1 rounded-xl border border-slate-700">
+            <button
+              onClick={() => setActiveSubTab("examiners")}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                activeSubTab === "examiners" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Examiners ({examiners.length})
+            </button>
+            <button
+              onClick={() => setActiveSubTab("students")}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                activeSubTab === "students" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Students ({students.length})
+            </button>
+            <button
+              onClick={() => setActiveSubTab("bulk")}
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${
+                activeSubTab === "bulk" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+              }`}
+            >
+              Bulk Student Import
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* SUB-TAB 1: EXAMINERS */}
       {activeSubTab === "examiners" && (
@@ -538,7 +583,9 @@ export const UsersManagement: React.FC = () => {
               </CardTitle>
             </CardHeader>
             <CardContent>
-              {examiners.length === 0 ? (
+              {loadingUsers && examiners.length === 0 ? (
+                <CardListSkeleton count={3} />
+              ) : examiners.length === 0 ? (
                 <div className="p-8 text-center text-slate-500 text-sm">
                   No examiner accounts created yet.
                 </div>
@@ -614,7 +661,9 @@ export const UsersManagement: React.FC = () => {
             </div>
           </CardHeader>
           <CardContent>
-            {filteredStudents.length === 0 ? (
+            {loadingUsers && students.length === 0 ? (
+              <TableSkeleton rows={6} cols={6} />
+            ) : filteredStudents.length === 0 ? (
               <div className="p-8 text-center text-slate-500 text-sm">
                 No matching student records found.
               </div>
@@ -632,7 +681,7 @@ export const UsersManagement: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredStudents.map((st) => {
+                    {paginatedStudents.map((st) => {
                       const isPinVisible = showAllPins || visiblePinsMap[st._id];
                       return (
                         <tr key={st._id} className="hover:bg-slate-50/80">
@@ -705,6 +754,38 @@ export const UsersManagement: React.FC = () => {
                     })}
                   </tbody>
                 </table>
+                {filteredStudents.length > PAGE_SIZE && (
+                  <div className="flex items-center justify-between pt-4 border-t border-slate-100 text-xs text-slate-600">
+                    <span>
+                      Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredStudents.length)} of {filteredStudents.length} students
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage <= 1}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                        className="h-7 px-3 text-xs font-bold"
+                      >
+                        Previous
+                      </Button>
+                      <span className="font-mono font-bold">
+                        Page {safePage} / {totalPages}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                        className="h-7 px-3 text-xs font-bold"
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </CardContent>

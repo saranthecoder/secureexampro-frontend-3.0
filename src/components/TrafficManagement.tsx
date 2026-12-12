@@ -33,6 +33,7 @@ import {
 } from "recharts";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -135,7 +136,6 @@ export const TrafficManagement: React.FC = () => {
 
       setIsEditDialogOpen(false);
       setEditingNode(null);
-      fetchTrafficData();
       fetchTelemetry();
 
       Swal.fire({
@@ -152,31 +152,34 @@ export const TrafficManagement: React.FC = () => {
 
   // Telemetry & Traffic Capacity State
   const [telemetry, setTelemetry] = useState<any | null>(null);
-  const [maxCapacityInput, setMaxCapacityInput] = useState<number>(50);
   const [lobbyModeInput, setLobbyModeInput] = useState<string>("auto");
   const [savingCapacity, setSavingCapacity] = useState(false);
 
-  const fetchTelemetry = async () => {
+  const fetchTelemetry = async (showLoader = false) => {
+    if (showLoader) setLoading(true);
     try {
       const res = await axiosInstance.get("/traffic/telemetry-history");
       if (res.data) {
         setTelemetry(res.data);
-        if (res.data.servers && res.data.servers.length > 0) {
+        if (Array.isArray(res.data.servers)) {
           setServers(res.data.servers);
+          setTrafficNodesCache(res.data.servers);
         }
         if (res.data.config) {
-          setMaxCapacityInput(res.data.config.maxCapacity || 50);
+          setConfig(res.data.config);
           setLobbyModeInput(res.data.config.lobbyMode || "auto");
         }
       }
     } catch (err) {
       console.error("Failed to load telemetry history:", err);
+    } finally {
+      if (showLoader) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchTelemetry();
-    const interval = setInterval(fetchTelemetry, 10000);
+    fetchTelemetry(true);
+    const interval = setInterval(() => fetchTelemetry(false), 10000);
     return () => clearInterval(interval);
   }, []);
 
@@ -185,11 +188,9 @@ export const TrafficManagement: React.FC = () => {
     setSavingCapacity(true);
     try {
       await axiosInstance.put("/traffic/config", {
-        maxCapacity: maxCapacityInput,
         lobbyMode: lobbyModeInput,
       });
-      fetchTelemetry();
-      fetchTrafficData();
+      await fetchTelemetry();
       Swal.fire("Policy Updated", "Traffic Capacity & Dynamic Lobby Settings updated.", "success");
     } catch (err) {
       Swal.fire("Error", "Failed to update traffic policy.", "error");
@@ -198,37 +199,14 @@ export const TrafficManagement: React.FC = () => {
     }
   };
 
-  const fetchTrafficData = async () => {
-    setLoading(true);
-    try {
-      const [serversRes, configRes] = await Promise.all([
-        axiosInstance.get("/traffic/servers"),
-        axiosInstance.get("/traffic/config"),
-      ]);
-      setServers(serversRes.data || []);
-      setTrafficNodesCache(serversRes.data || []);
-      if (configRes.data) {
-        setConfig(configRes.data);
-      }
-    } catch (err) {
-      console.error("Failed to load traffic manager state:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTrafficData();
-  }, []);
-
   const handleRunHealthScan = async () => {
     setPinging(true);
     try {
       const res = await axiosInstance.post("/traffic/ping");
       if (res.data && res.data.servers) {
-        setServers(res.data.servers);
         setTrafficNodesCache(res.data.servers);
       }
+      await fetchTelemetry();
       Swal.fire({
         title: "Cluster Scan Complete",
         text: "All active backend nodes audited successfully.",
@@ -247,6 +225,7 @@ export const TrafficManagement: React.FC = () => {
     try {
       const res = await axiosInstance.put("/traffic/config", { policy: policyId });
       setConfig(res.data);
+      await fetchTelemetry();
       Swal.fire({
         title: "Routing Strategy Updated",
         text: `Active traffic policy set to: ${policyId.toUpperCase()}`,
@@ -275,7 +254,7 @@ export const TrafficManagement: React.FC = () => {
       setNewUrl("");
       setNewIsPrimary(false);
       setIsAddDialogOpen(false);
-      fetchTrafficData();
+      await fetchTelemetry();
 
       Swal.fire({
         title: "Node Registered",
@@ -295,7 +274,7 @@ export const TrafficManagement: React.FC = () => {
         ...server,
         isActive: !server.isActive,
       });
-      fetchTrafficData();
+      await fetchTelemetry();
     } catch (err) {
       Swal.fire("Error", "Failed to toggle node standby state", "error");
     }
@@ -304,7 +283,7 @@ export const TrafficManagement: React.FC = () => {
   const handleDeleteNode = async (id: string) => {
     try {
       await axiosInstance.delete(`/traffic/servers/${id}`);
-      fetchTrafficData();
+      await fetchTelemetry();
     } catch (err) {
       Swal.fire("Error", "Failed to delete server node", "error");
     }
@@ -392,28 +371,41 @@ export const TrafficManagement: React.FC = () => {
       </div>
 
       {/* DYNAMIC TRAFFIC CAPACITY ALERT & LOBBY STATUS BANNER */}
+      {loading && !telemetry && (
+        <div className="space-y-4">
+          <KpiGridSkeleton count={4} colsClass="grid-cols-2 md:grid-cols-4" />
+          <TableSkeleton rows={4} cols={5} />
+        </div>
+      )}
+
       {telemetry && (
         <div className="space-y-4">
           <div
             className={`p-4 rounded-2xl border flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-md transition-all ${
               telemetry.isCapacityExceeded
                 ? "bg-gradient-to-r from-red-600 to-amber-600 text-white border-red-500"
+                : telemetry.isLobbyActive
+                ? "bg-gradient-to-r from-amber-600 to-orange-600 text-white border-amber-500"
                 : "bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white border-slate-800"
             }`}
           >
             <div className="flex items-center gap-3">
-              <div className={`p-3 rounded-xl ${telemetry.isCapacityExceeded ? "bg-white/20 text-white animate-bounce" : "bg-emerald-500/20 text-emerald-400"}`}>
-                {telemetry.isCapacityExceeded ? <ShieldAlert className="h-6 w-6" /> : <Gauge className="h-6 w-6" />}
+              <div className={`p-3 rounded-xl ${telemetry.isLobbyActive ? "bg-white/20 text-white" : "bg-emerald-500/20 text-emerald-400"}`}>
+                {telemetry.isLobbyActive ? <ShieldAlert className="h-6 w-6" /> : <Gauge className="h-6 w-6" />}
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="font-extrabold text-base">
-                    {telemetry.isCapacityExceeded
-                      ? "🚨 TRAFFIC CAPACITY EXCEEDED & DYNAMIC LOBBY ACTIVE"
-                      : "🟢 TRAFFIC CAPACITY NORMAL - DIRECT ACCESS (LOBBY OFF)"}
+                    {telemetry.config?.lobbyMode === "force_enabled"
+                      ? "WAITING LOBBY FORCE ENABLED — QUEUEING CANDIDATES"
+                      : telemetry.config?.lobbyMode === "force_disabled"
+                      ? "LOBBY FORCE DISABLED — DIRECT ACCESS ACTIVE"
+                      : telemetry.isCapacityExceeded
+                      ? "TRAFFIC CAPACITY EXCEEDED & DYNAMIC LOBBY ACTIVE"
+                      : "TRAFFIC CAPACITY NORMAL — DIRECT ACCESS (LOBBY OFF)"}
                   </h3>
-                  <Badge className={telemetry.isCapacityExceeded ? "bg-white text-red-700 font-extrabold" : "bg-emerald-500/30 text-emerald-300 border-emerald-400/40"}>
-                    {telemetry.isCapacityExceeded ? "LOBBY ACTIVE" : "0s WAIT TIME"}
+                  <Badge className={telemetry.isLobbyActive ? "bg-white text-amber-800 font-extrabold" : "bg-emerald-500/30 text-emerald-300 border-emerald-400/40"}>
+                    {telemetry.isLobbyActive ? "LOBBY ACTIVE" : "0s WAIT TIME"}
                   </Badge>
                 </div>
                 <p className="text-xs opacity-90 mt-0.5">
@@ -464,7 +456,11 @@ export const TrafficManagement: React.FC = () => {
                         tick={{ fontSize: 10, fill: '#64748b' }}
                         dy={4}
                       />
-                      <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <YAxis
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                        domain={[0, Math.max(10, telemetry?.maxCapacity || 50)]}
+                        allowDecimals={false}
+                      />
                       <RechartsTooltip
                         content={({ active, payload, label }) => {
                           if (active && payload && payload.length) {
@@ -801,16 +797,16 @@ export const TrafficManagement: React.FC = () => {
                     </span>
                     <div className="flex items-center gap-1.5">
                       <Input
+                        key={`${node._id}-${node.weight}`}
                         type="number"
                         min={10}
                         max={300}
                         defaultValue={node.weight || 100}
                         onBlur={async (e) => {
                           const val = Number(e.target.value);
-                          if (val > 0 && node._id) {
+                          if (val > 0 && val !== (node.weight || 100) && node._id) {
                             await axiosInstance.put(`/traffic/servers/${node._id}`, { ...node, weight: val });
-                            fetchTrafficData();
-                            fetchTelemetry();
+                            await fetchTelemetry();
                           }
                         }}
                         className={`w-16 h-7 text-xs font-mono text-center px-1 font-bold ${node.isPrimary ? "bg-slate-950 border-slate-800 text-white" : "bg-white text-slate-900"}`}
@@ -836,8 +832,7 @@ export const TrafficManagement: React.FC = () => {
                         size="sm"
                         onClick={async () => {
                           await axiosInstance.put(`/traffic/servers/${node._id}`, { ...node, isPrimary: true });
-                          fetchTrafficData();
-                          fetchTelemetry();
+                          await fetchTelemetry();
                           Swal.fire("Primary Node Updated", `${node.name} set as primary cluster node.`, "success");
                         }}
                         className="h-8 text-[11px] font-bold text-blue-600 hover:text-blue-700 hover:bg-blue-50"

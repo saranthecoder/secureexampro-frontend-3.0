@@ -36,18 +36,22 @@ import {
   KeyRound,
   AlertTriangle,
   RefreshCw,
-  Save
+  Save,
+  Mic
 } from "lucide-react";
 
 import BASE_URL from "@/config/api";
-import Loader from "@/components/Loader";
+import { codingApi, ensureStudentCodingToken } from "@/services/codingApi";
+import { interviewApi } from "@/services/interviewApi";
+import { CardListSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
+import { StudentInterviewDashboardTab } from "@/components/interview/StudentInterviewDashboardTab";
 import Swal from "sweetalert2";
 
 const StudentDashboard = () => {
   const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<"reports" | "practice" | "join" | "profile">("reports");
+  const [activeTab, setActiveTab] = useState<"reports" | "practice" | "interviews" | "join" | "profile">("reports");
   const [examCode, setExamCode] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -129,8 +133,11 @@ const StudentDashboard = () => {
       if (res.ok) {
         setOldPin("");
         setNewPin("");
-        if (setUser && data.user) {
-          setUser({ ...data.user, loginTimestamp: Date.now() });
+        if (data.user) {
+          const updatedUser = { ...data.user, loginTimestamp: user?.loginTimestamp || Date.now() };
+          localStorage.setItem("user", JSON.stringify(updatedUser));
+          if (setUser) setUser(updatedUser);
+          ensureStudentCodingToken(true).catch(() => {});
         }
         Swal.fire("PIN Updated", "Your 6-digit security PIN has been updated successfully.", "success");
       } else {
@@ -232,14 +239,6 @@ const StudentDashboard = () => {
     setLoading(true);
     try {
       // Stagger queue to prevent 500 simultaneous report fetch queries
-      const cleanEmail = user.email.toLowerCase().trim();
-      const delaySeconds = getStaggerDelay(cleanEmail);
-      if (delaySeconds > 0) {
-        for (let s = delaySeconds; s > 0; s--) {
-          setLoaderMessage(`Loading your dashboard (${s}s remaining)...`);
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-      }
       setLoaderMessage("");
 
       const res = await fetch(`${BASE_URL}/exam/student-reports/${encodeURIComponent(user.email)}`);
@@ -257,6 +256,7 @@ const StudentDashboard = () => {
 
   useEffect(() => {
     fetchStudentReports();
+    ensureStudentCodingToken().catch(() => {});
   }, [user]);
 
   // Sort reports latest first
@@ -292,35 +292,48 @@ const StudentDashboard = () => {
     setLoading(true);
 
     try {
-      // Stagger queue to prevent 500 simultaneous exam code lookups
-      const cleanEmail = (parsedUser.email || "").toLowerCase().trim();
-      const delaySeconds = getStaggerDelay(cleanEmail);
-      if (delaySeconds > 0) {
-        for (let s = delaySeconds; s > 0; s--) {
-          setLoaderMessage(`Queued to prevent server overload (${s}s remaining)...`);
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-      }
       setLoaderMessage("");
 
       const res = await fetch(
-        `${BASE_URL}/exam/${trimmedCode}?email=${encodeURIComponent(parsedUser.email)}`
+        `${BASE_URL}/exam/${trimmedCode}?email=${encodeURIComponent(parsedUser.email)}&preview=1`
       );
 
       const data = await res.json();
 
-      if (res.status === 403) {
-        setError(data.message);
+      if (res.ok) {
+        localStorage.setItem("currentExamCode", trimmedCode);
+        navigate(`/exam/${trimmedCode}`);
         return;
       }
 
-      if (!res.ok) {
-        setError(data.message || "Invalid exam code");
-        return;
+      // If not found in standard exams, check Corporate Coding Exams or AI Voice Interviews by access code
+      if (res.status === 404) {
+        try {
+          const codingRes = await codingApi.joinExamByCode(trimmedCode);
+          if (codingRes?.exam?._id) {
+            navigate(`/coding-exam/${codingRes.exam._id}`);
+            return;
+          }
+        } catch (codingErr: any) {
+          if (codingErr?.response?.status === 404) {
+            try {
+              const ivRes = await interviewApi.joinByCode(trimmedCode);
+              if (ivRes?.interview?._id) {
+                navigate(`/interview/${ivRes.interview._id}`);
+                return;
+              }
+            } catch (ivErr: any) {
+              setError(ivErr?.response?.data?.message || ivErr?.message || "Invalid exam or interview code");
+              return;
+            }
+          }
+          setError(codingErr?.response?.data?.message || codingErr?.message || "Invalid exam code");
+          return;
+        }
       }
 
-      localStorage.setItem("currentExamCode", trimmedCode);
-      navigate(`/exam/${trimmedCode}`);
+      setError(data.message || "Invalid exam code");
+      return;
     } catch (err) {
       setError("Server error. Please try again.");
     } finally {
@@ -564,10 +577,15 @@ const StudentDashboard = () => {
     URL.revokeObjectURL(url);
   };
 
-  // Performance calculations
+  // Performance calculations (average across released standard assessments only; Paper Code has no marks)
+  const isPaperCodeReport = (r: any) =>
+    r?.assessmentType === "coding_hybrid" || r?.assessmentType === "paper_code";
   const totalAttempted = sortedStudentReports.length;
-  const totalScoreScored = sortedStudentReports.reduce((acc, r) => acc + (r.score || 0), 0);
-  const totalMarksMax = sortedStudentReports.reduce((acc, r) => acc + (r.totalMarks || 100), 0);
+  const releasedReports = sortedStudentReports.filter(
+    (r) => !isPaperCodeReport(r) && r.isResultReleased !== false
+  );
+  const totalScoreScored = releasedReports.reduce((acc, r) => acc + (r.score || 0), 0);
+  const totalMarksMax = releasedReports.reduce((acc, r) => acc + (r.totalMarks || 100), 0);
   const overallPercentage = totalMarksMax > 0 ? ((totalScoreScored / totalMarksMax) * 100).toFixed(1) : "0.0";
 
   // Practice Arena questions collection strictly from previous attended papers by student
@@ -667,7 +685,6 @@ const StudentDashboard = () => {
 
   return (
     <>
-      {loading && <Loader message={loaderMessage} />}
       <div className="min-h-screen bg-slate-50 font-sans flex flex-col justify-between">
         {/* ================= HEADER ================= */}
         <header className="border-b border-slate-200 bg-white sticky top-0 z-50 shadow-sm">
@@ -715,8 +732,23 @@ const StudentDashboard = () => {
         {/* ================= BODY ================= */}
         <div className="container mx-auto px-6 py-8 flex-grow space-y-6">
           {/* TAB SELECTION BAR */}
-          <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
             <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                onClick={() => setActiveTab("join")}
+                className={`h-10 px-5 text-xs font-extrabold rounded-xl gap-2 transition-all shadow-md ${
+                  activeTab === "join"
+                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white ring-2 ring-blue-400/60 shadow-blue-500/30"
+                    : "bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-700 hover:to-blue-700 text-white shadow-emerald-500/20 ring-2 ring-emerald-300/60"
+                }`}
+              >
+                <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                <Play className="h-4 w-4 fill-current" />
+                <span>Join Assessment Drive</span>
+                <Badge className="bg-white/20 text-white border-0 text-[9px] font-black uppercase px-1.5 py-0">
+                  Enter Code
+                </Badge>
+              </Button>
               <Button
                 onClick={() => setActiveTab("reports")}
                 className={`h-9 px-4 text-xs font-bold rounded-xl gap-2 transition-all ${
@@ -743,14 +775,14 @@ const StudentDashboard = () => {
                 )}
               </Button>
               <Button
-                onClick={() => setActiveTab("join")}
+                onClick={() => setActiveTab("interviews")}
                 className={`h-9 px-4 text-xs font-bold rounded-xl gap-2 transition-all ${
-                  activeTab === "join"
-                    ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm"
+                  activeTab === "interviews"
+                    ? "bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
                     : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
                 }`}
               >
-                <Play className="h-4 w-4" /> Join Assessment Drive
+                <Mic className="h-4 w-4" /> AI Voice Interviews
               </Button>
               <Button
                 onClick={() => setActiveTab("profile")}
@@ -769,9 +801,10 @@ const StudentDashboard = () => {
                 size="sm"
                 variant="outline"
                 onClick={fetchStudentReports}
+                disabled={reportsLoading}
                 className="h-8 text-xs font-bold border-slate-200 text-slate-700 bg-white hover:bg-slate-50 rounded-lg gap-1.5"
               >
-                <RotateCcw className="h-3.5 w-3.5 text-blue-600" /> Refresh Reports
+                <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${reportsLoading ? "animate-spin" : ""}`} /> Refresh Reports
               </Button>
             )}
           </div>
@@ -819,10 +852,7 @@ const StudentDashboard = () => {
                 </div>
 
                 {reportsLoading ? (
-                  <div className="text-center py-12 text-slate-400 text-xs">
-                    <span className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin inline-block mr-2 align-middle" />
-                    Fetching exam performance reports...
-                  </div>
+                  <TableSkeleton rows={5} cols={6} />
                 ) : sortedStudentReports.length === 0 ? (
                   <div className="text-center py-12 text-slate-400 text-xs font-semibold space-y-3">
                     <HelpCircle className="mx-auto h-8 w-8 text-slate-300" />
@@ -855,9 +885,9 @@ const StudentDashboard = () => {
                                 <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px] font-extrabold uppercase py-0.5 px-2">
                                   Online Coding
                                 </Badge>
-                              ) : r.assessmentType === "coding_hybrid" || r.assessmentType === "paper_code" ? (
+                              ) : isPaperCodeReport(r) ? (
                                 <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] font-extrabold uppercase py-0.5 px-2">
-                                  Paper Code (Hybrid)
+                                  Paper Code
                                 </Badge>
                               ) : (
                                 <Badge className="bg-blue-50 text-blue-700 border-blue-100 text-[10px] font-bold uppercase py-0.5 px-2">
@@ -867,24 +897,14 @@ const StudentDashboard = () => {
                             </td>
 
                             <td className="px-6 py-4 text-center">
-                              {r.isResultReleased === false ? (
+                              {isPaperCodeReport(r) ? (
+                                <Badge className="bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold py-1 px-2.5">
+                                  Panel Shared Only{r.assignedSet ? ` (${r.assignedSet})` : ""}
+                                </Badge>
+                              ) : r.isResultReleased === false ? (
                                 <Badge className="bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold py-1 px-2.5">
                                   Result Pending Release
                                 </Badge>
-                              ) : r.assessmentType === "coding_hybrid" ? (
-                                <div className="flex flex-col items-center justify-center gap-0.5">
-                                  <div className="flex items-center gap-1.5 text-[10px]">
-                                    <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-bold border border-emerald-200">
-                                      Paper: {r.paperLogicMarks || 0} / 50
-                                    </span>
-                                    <span className="text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-bold border border-purple-200">
-                                      Exec: {r.executionOutputMarks || 0} / 50
-                                    </span>
-                                  </div>
-                                  <span className="text-slate-900 font-extrabold text-xs">
-                                    Total: {(r.paperLogicMarks || 0) + (r.executionOutputMarks || 0)} / 100
-                                  </span>
-                                </div>
                               ) : (
                                 <span className="font-extrabold text-slate-900 text-xs">
                                   {r.score} / {r.totalMarks} Marks
@@ -898,7 +918,7 @@ const StudentDashboard = () => {
 
                             <td className="px-6 py-4 text-right">
                               <div className="flex items-center justify-end gap-2">
-                                {r.isResultReleased === false ? (
+                                {!isPaperCodeReport(r) && r.isResultReleased === false ? (
                                   <span className="text-xs text-amber-600 font-semibold bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200">
                                     Pending Release by Examiner
                                   </span>
@@ -909,18 +929,20 @@ const StudentDashboard = () => {
                                       onClick={() => setSelectedReport(r)}
                                       className="bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs h-8 px-3 rounded-lg shadow-sm gap-1.5"
                                     >
-                                      <Eye className="h-3.5 w-3.5" /> View Analysis
+                                      <Eye className="h-3.5 w-3.5" /> {isPaperCodeReport(r) ? "View Details" : "View Analysis"}
                                     </Button>
 
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => handleExportStudentReportExcel(r)}
-                                      className="h-8 px-2.5 text-xs font-bold border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg gap-1 shadow-sm"
-                                      title="Download Excel Scorecard"
-                                    >
-                                      <Download className="h-3.5 w-3.5 text-emerald-600" /> Excel
-                                    </Button>
+                                    {!isPaperCodeReport(r) && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() => handleExportStudentReportExcel(r)}
+                                        className="h-8 px-2.5 text-xs font-bold border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg gap-1 shadow-sm"
+                                        title="Download Excel Scorecard"
+                                      >
+                                        <Download className="h-3.5 w-3.5 text-emerald-600" /> Excel
+                                      </Button>
+                                    )}
                                   </>
                                 )}
                               </div>
@@ -1019,10 +1041,7 @@ const StudentDashboard = () => {
               {/* QUESTIONS PRACTICE LIST */}
               <div className="space-y-4">
                 {reportsLoading || filterLoading ? (
-                  <div className="bg-white border border-slate-200 rounded-2xl py-16 text-center space-y-3 shadow-sm">
-                    <span className="w-8 h-8 border-3 border-purple-600 border-t-transparent rounded-full animate-spin inline-block" />
-                    <p className="text-xs font-bold text-slate-600">Sourcing &amp; Filtering Assessment Questions...</p>
-                  </div>
+                  <CardListSkeleton count={4} />
                 ) : filteredPracticeQuestions.length === 0 ? (
                   <div className="text-center py-16 bg-white rounded-2xl border border-slate-200 space-y-3">
                     <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500" />
@@ -1227,7 +1246,10 @@ const StudentDashboard = () => {
                             <p className={`leading-relaxed font-mono pt-1 whitespace-pre-line ${
                               qType === "CODING" ? "text-emerald-900/90" : "text-purple-900/90"
                             }`}>
-                              {q.explanation || `The verified answer for this paper question is ${q.correctAnswer}.`}
+                              {q.explanation ||
+                                (q.correctAnswer
+                                  ? `The verified answer for this paper question is ${q.correctAnswer}.`
+                                  : "Subjective / manually graded assessment item — no fixed key recorded.")}
                             </p>
                           </div>
                         )}
@@ -1317,7 +1339,8 @@ const StudentDashboard = () => {
                       onClick={handleJoinExam}
                       disabled={!examCode.trim() || loading}
                     >
-                      <FileText className="h-4 w-4" />
+                      <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : "hidden"}`} />
+                      <FileText className={`h-4 w-4 ${loading ? "hidden" : ""}`} />
                       {loading ? "Verifying Access..." : "Verify & Launch Exam"}
                     </Button>
                   </div>
@@ -1331,10 +1354,11 @@ const StudentDashboard = () => {
                 </div>
               </div>
             </div>
+          ) : activeTab === "interviews" ? (
+            <StudentInterviewDashboardTab />
           ) : activeTab === "profile" ? (
             /* ================= PROFILE TAB ================= */
             <div className="max-w-4xl mx-auto py-4 space-y-6 text-left">
-              {profileLoading && <Loader message={loaderMessage} />}
 
               {/* Profile Header */}
               <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 p-6 rounded-2xl text-white space-y-3 shadow-md border border-slate-700">
@@ -1433,7 +1457,12 @@ const StudentDashboard = () => {
                       disabled={profileLoading}
                       className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold h-11 text-sm shadow-md transition-all rounded-xl flex items-center justify-center gap-1.5"
                     >
-                      <Save className="h-4 w-4" /> Save Profile Changes
+                      {profileLoading ? (
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      {profileLoading ? "Saving Changes..." : "Save Profile Changes"}
                     </Button>
                   </div>
               </div>
@@ -1495,7 +1524,7 @@ const StudentDashboard = () => {
                 <BarChart3 className="h-5 w-5 text-blue-600" />
                 Exam Performance Analysis: {selectedReport?.examTitle} ({selectedReport?.examCode})
               </DialogTitle>
-              {selectedReport && (
+              {selectedReport && !isPaperCodeReport(selectedReport) && (
                 <Button
                   size="sm"
                   onClick={() => handleExportStudentReportExcel(selectedReport)}
@@ -1511,16 +1540,20 @@ const StudentDashboard = () => {
                 {/* METRICS & TELEMETRY SUMMARY HEADER */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <div className="p-3 bg-blue-50/50 border border-blue-100 rounded-xl">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Score Achieved</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-400">
+                      {isPaperCodeReport(selectedReport) ? "Assigned Question Set" : "Score Achieved"}
+                    </span>
                     <div className="text-base font-black text-blue-700 mt-0.5">
-                      {selectedReport.score} / {selectedReport.totalMarks} Marks
+                      {isPaperCodeReport(selectedReport)
+                        ? (selectedReport.assignedSet || "Panel Shared")
+                        : `${selectedReport.score} / ${selectedReport.totalMarks} Marks`}
                     </div>
                   </div>
 
                   <div className="p-3 bg-purple-50/50 border border-purple-100 rounded-xl">
                     <span className="text-[10px] uppercase font-bold text-slate-400">Assessment Type</span>
                     <div className="text-xs font-extrabold text-purple-700 mt-1 uppercase">
-                      {selectedReport.assessmentType === "coding_hybrid" ? "Coding Hybrid Set-Wise" : "Standard Online"}
+                      {isPaperCodeReport(selectedReport) ? "Paper Code (Panel Share)" : "Standard Online"}
                     </div>
                   </div>
 
@@ -1566,17 +1599,15 @@ const StudentDashboard = () => {
                   </div>
                 )}
 
-                {/* CODING HYBRID SET SPECIFIC METRICS */}
-                {selectedReport.assessmentType === "coding_hybrid" && (
-                  <div className="p-4 bg-purple-950 text-white rounded-xl space-y-2 border border-purple-800">
-                    <div className="flex items-center justify-between border-b border-purple-800 pb-2">
-                      <span className="text-xs font-black text-purple-300">Assigned Question Set: {selectedReport.assignedSet || "N/A"}</span>
-                      <span className="text-xs font-bold text-emerald-400">Total Score: {(selectedReport.paperLogicMarks || 0) + (selectedReport.executionOutputMarks || 0)} / 100</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-4 text-xs font-medium pt-1">
-                      <div>Paper Logic Score: <strong className="text-emerald-300">{selectedReport.paperLogicMarks || 0} / 50</strong></div>
-                      <div>IDE Execution Score: <strong className="text-purple-300">{selectedReport.executionOutputMarks || 0} / 50</strong></div>
-                    </div>
+                {/* PAPER CODE SET DETAILS (NO MARKS) */}
+                {isPaperCodeReport(selectedReport) && (
+                  <div className="p-4 bg-purple-950 text-white rounded-xl border border-purple-800 flex items-center justify-between">
+                    <span className="text-xs font-black text-purple-300">
+                      Assigned Question Set: {selectedReport.assignedSet || "N/A"}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-300">
+                      Panel-Only Question Paper (No Marks Grading)
+                    </span>
                   </div>
                 )}
 

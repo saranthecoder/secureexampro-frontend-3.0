@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TableSkeleton } from "@/components/ui/SkeletonPresets";
 import Swal from "sweetalert2";
 import BASE_URL from "@/config/api";
 
@@ -30,11 +32,10 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
   const [searchTerm, setSearchTerm] = useState("");
   const [assigning, setAssigning] = useState(false);
 
-  // Filter exams that have multi-set papers or are set-based assessments
+  // Filter exams that use set-wise paper allocation (Paper Code / question sets)
   const setBasedExams = useMemo(() => {
     return exams.filter(
       (ex) =>
-        ex.assessmentType === "online_coding" ||
         ex.assessmentType === "paper_code" ||
         ex.assessmentType === "coding_hybrid" ||
         (ex.questionSets && ex.questionSets.length > 0)
@@ -62,9 +63,9 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
     return ["Set A", "Set B", "Set C", "Set D"];
   }, [currentExam]);
 
-  const fetchLobbyCandidates = useCallback(async () => {
+  const fetchLobbyCandidates = useCallback(async (silent = false) => {
     if (!selectedExamCode) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const res = await fetch(`${BASE_URL}/exam/active-candidates/${selectedExamCode}`);
       const data = await res.json();
@@ -92,13 +93,13 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
     } catch (err) {
       console.error("Failed to fetch lobby candidates:", err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [selectedExamCode]);
 
   useEffect(() => {
-    fetchLobbyCandidates();
-    const interval = setInterval(fetchLobbyCandidates, 5000);
+    fetchLobbyCandidates(false);
+    const interval = setInterval(() => fetchLobbyCandidates(true), 5000);
     return () => clearInterval(interval);
   }, [fetchLobbyCandidates]);
 
@@ -147,20 +148,24 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
       const unassignedCandidates = activeCandidates.filter((c) => !c.assignedSet);
       const targetList = unassignedCandidates.length > 0 ? unassignedCandidates : activeCandidates;
 
-      for (let i = 0; i < targetList.length; i++) {
-        const candidate = targetList[i];
-        const assignedSet = availableSets[i % availableSets.length];
-        await fetch(
-          `${BASE_URL}/exam/coding/assign-set/${selectedExamCode}/${encodeURIComponent(candidate.studentEmail)}`,
-          {
+      const groupedBySet: Record<string, string[]> = {};
+      targetList.forEach((candidate, i) => {
+        const setName = availableSets[i % availableSets.length];
+        if (!groupedBySet[setName]) groupedBySet[setName] = [];
+        if (candidate.studentEmail) groupedBySet[setName].push(candidate.studentEmail);
+      });
+
+      await Promise.all(
+        Object.entries(groupedBySet).map(([assignedSet, emails]) =>
+          fetch(`${BASE_URL}/exam/coding/bulk-assign-set/${selectedExamCode}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ assignedSet }),
-          }
-        );
-      }
+            body: JSON.stringify({ emails, assignedSet }),
+          })
+        )
+      );
 
-      fetchLobbyCandidates();
+      fetchLobbyCandidates(true);
       Swal.fire({
         title: "Bulk Allocation Complete",
         text: `Equitably distributed ${availableSets.join(", ")} across ${targetList.length} candidate(s)!`,
@@ -177,104 +182,115 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
   const assignedCount = activeCandidates.filter((c) => c.assignedSet).length;
 
   return (
-    <div className="space-y-6 text-left">
-      {/* Top Banner */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-slate-900 text-white p-6 rounded-2xl border border-slate-800 shadow-xl">
-        <div>
-          <div className="flex items-center gap-2 text-amber-400 font-bold text-xs uppercase tracking-wider mb-1">
-            <Layers className="h-4 w-4" /> Lobby Question Paper Set Allocation Desk
+    <div className="space-y-3.5 text-left">
+      {/* Compact Header Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white px-4 py-3 rounded-xl border border-slate-800 shadow-sm">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400/30 text-amber-400 flex items-center justify-center shrink-0">
+            <Layers className="h-4 w-4" />
           </div>
-          <h2 className="text-2xl font-black tracking-tight text-white">
-            Pre-Exam Lobby Set Assignment & Candidate Dispatch
-          </h2>
-          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-            Assign Set A, Set B, Set C, Set D question papers to students waiting in the lobby prior to exam entry.
-          </p>
+          <div className="min-w-0">
+            <h2 className="text-sm font-extrabold tracking-tight text-white truncate">
+              Pre-Exam Lobby Set Assignment &amp; Candidate Dispatch
+            </h2>
+            <p className="text-[11px] text-slate-400 truncate hidden sm:block">
+              Allocate Set A / B / C / D question papers to students waiting in the lobby
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
+            size="sm"
             onClick={() => {
               fetchLobbyCandidates();
               if (onRefreshExams) onRefreshExams();
             }}
             disabled={loading}
-            className="bg-slate-800 hover:bg-slate-700 text-white font-bold gap-2 text-xs shadow-md rounded-xl h-10 border border-slate-700"
+            className="bg-slate-800 hover:bg-slate-700 text-white font-bold gap-1.5 text-xs rounded-lg h-8 px-2.5 border border-slate-700"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh Lobby
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            Refresh
           </Button>
 
           <Button
+            size="sm"
             onClick={handleBulkAutoAssignEvenly}
             disabled={assigning || activeCandidates.length === 0}
-            className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black gap-2 text-xs shadow-lg rounded-xl h-10 px-4"
+            className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black gap-1.5 text-xs rounded-lg h-8 px-3"
           >
-            <Shuffle className="h-4 w-4" />
-            {assigning ? "Distributing Sets..." : "Bulk Auto-Assign Sets (Equitable)"}
+            <Shuffle className="h-3.5 w-3.5" />
+            {assigning ? "Distributing..." : "Bulk Auto-Assign Sets"}
           </Button>
         </div>
       </div>
 
-      {/* Select Assessment Picker & Stats Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-2 border border-slate-200 shadow-sm bg-white rounded-2xl">
-          <CardHeader className="pb-3 border-b border-slate-100">
-            <CardTitle className="text-base font-bold text-slate-900 flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <FileCode className="h-5 w-5 text-amber-600" /> Select Assessment Paper
+      {/* Compact Picker & Telemetry Bar */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <Card className="lg:col-span-2 border border-slate-200 shadow-sm bg-white rounded-xl">
+          <CardContent className="p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <FileCode className="h-4 w-4 text-amber-600" /> Select Assessment Paper
               </span>
               {currentExam && (
-                <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-xs font-mono">
+                <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-[10px] font-mono">
                   Code: {currentExam.examCode}
                 </Badge>
               )}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pt-4">
-            <div className="space-y-4">
-              <select
-                value={selectedExamCode}
-                onChange={(e) => setSelectedExamCode(e.target.value)}
-                className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
-              >
-                {targetExamList.map((ex) => (
-                  <option key={ex._id} value={ex.examCode}>
-                    [{ex.examCode}] {ex.title} ({ex.assessmentType?.toUpperCase() || "STANDARD"})
-                  </option>
-                ))}
-              </select>
-
-              {currentExam && (
-                <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl flex items-center justify-between text-xs text-amber-950">
-                  <span>Available Question Paper Sets:</span>
-                  <div className="flex items-center gap-1.5">
-                    {availableSets.map((setName: string, idx: number) => (
-                      <Badge key={idx} className="bg-white text-amber-900 border border-amber-300 font-mono font-bold">
-                        {setName}
-                      </Badge>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
+            <select
+              value={selectedExamCode}
+              onChange={(e) => {
+                setActiveCandidates([]);
+                setLoading(true);
+                setSelectedExamCode(e.target.value);
+              }}
+              className="w-full h-9 px-3 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+            >
+              {targetExamList.map((ex) => (
+                <option key={ex._id} value={ex.examCode}>
+                  [{ex.examCode}] {ex.title} ({ex.assessmentType?.toUpperCase() || "STANDARD"})
+                </option>
+              ))}
+            </select>
+            {currentExam && (
+              <div className="px-2.5 py-1.5 bg-amber-50/60 border border-amber-200 rounded-lg flex items-center justify-between text-[11px] text-amber-950">
+                <span>Available Sets:</span>
+                <div className="flex items-center gap-1.5">
+                  {availableSets.map((setName: string, idx: number) => (
+                    <Badge key={idx} className="bg-white text-amber-900 border border-amber-300 font-mono font-bold text-[10px]">
+                      {setName}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 
-        <Card className="border border-slate-200 shadow-sm bg-white rounded-2xl flex flex-col justify-between">
-          <CardHeader className="pb-2 border-b border-slate-100">
-            <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Users className="h-5 w-5 text-blue-600" /> Lobby Telemetry Counter
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pt-4 grid grid-cols-2 gap-3 text-center">
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
-              <span className="text-[10px] font-bold text-amber-800 uppercase block">Unassigned (Lobby Locked)</span>
-              <span className="text-2xl font-black text-amber-900">{unassignedCount}</span>
+        <Card className="border border-slate-200 shadow-sm bg-white rounded-xl flex flex-col justify-center">
+          <CardContent className="p-3.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+              <Users className="h-4 w-4 text-blue-600" /> Lobby Telemetry
             </div>
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
-              <span className="text-[10px] font-bold text-emerald-800 uppercase block">Set Allocated (Ready)</span>
-              <span className="text-2xl font-black text-emerald-900">{assignedCount}</span>
+            <div className="grid grid-cols-2 gap-2 text-center">
+              <div className="px-2.5 py-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between">
+                <span className="text-[10px] font-bold text-amber-800 uppercase">Waiting</span>
+                {loading && activeCandidates.length === 0 ? (
+                  <Skeleton className="h-5 w-8 bg-amber-200/70" />
+                ) : (
+                  <span className="text-lg font-black text-amber-900">{unassignedCount}</span>
+                )}
+              </div>
+              <div className="px-2.5 py-2 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between">
+                <span className="text-[10px] font-bold text-emerald-800 uppercase">Ready</span>
+                {loading && activeCandidates.length === 0 ? (
+                  <Skeleton className="h-5 w-8 bg-emerald-200/70" />
+                ) : (
+                  <span className="text-lg font-black text-emerald-900">{assignedCount}</span>
+                )}
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -304,7 +320,11 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
         </CardHeader>
 
         <CardContent className="p-0">
-          {filteredCandidates.length === 0 ? (
+          {loading && activeCandidates.length === 0 ? (
+            <div className="p-4">
+              <TableSkeleton rows={4} cols={5} />
+            </div>
+          ) : filteredCandidates.length === 0 ? (
             <div className="p-12 text-center text-slate-500 text-sm">
               No active candidates waiting in the lobby for this assessment paper.
             </div>

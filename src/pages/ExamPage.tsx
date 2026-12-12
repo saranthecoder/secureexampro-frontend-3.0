@@ -5,6 +5,7 @@ import { useExamSecurity } from "@/hooks/useExamSecurity";
 import { useExamTimer } from "@/hooks/useExamTimer";
 import { Button } from "@/components/ui/button";
 import Loader from "@/components/Loader";
+import { ExamPageSkeleton } from "@/components/ui/SkeletonPresets";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -88,6 +89,7 @@ const ExamPage = () => {
   const [staggerTime, setStaggerTime] = useState<number | null>(null);
   const [isStaggerActive, setIsStaggerActive] = useState(false);
   const initialStaggerWaitTime = useRef<number | null>(null);
+  const wasInLobbyRef = useRef<boolean>(false);
 
   // Webcam & AI Proctoring states & refs
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -108,10 +110,9 @@ const ExamPage = () => {
   const [offlineSyncPending, setOfflineSyncPending] = useState(false);
   const [isTerminatedByAdmin, setIsTerminatedByAdmin] = useState(false);
 
-  // Coding Hybrid Assessment States
+  // Coding Hybrid Assessment States (Panel Question Paper Sharing Only)
   const [assignedSet, setAssignedSet] = useState("");
   const [codingPhase, setCodingPhase] = useState("lobby");
-  const [allowLocalIdeSwitch, setAllowLocalIdeSwitch] = useState(false);
 
   // Online Coding IDE States
   const [codingLang, setCodingLang] = useState("python");
@@ -170,7 +171,7 @@ const ExamPage = () => {
     isFullscreen,
   } = useExamSecurity({
     enabled: started && !submitted,
-    paused: allowLocalIdeSwitch,
+    paused: false,
     maxWarnings: exam?.maxTabSwitches || 3,
     onDisqualify: (count) => {
       Swal.fire({
@@ -230,6 +231,7 @@ const ExamPage = () => {
 
       // Check if not started yet (Lobby flow)
       if (data.notStartedYet) {
+        wasInLobbyRef.current = true;
         setExam(data);
         setLobbyActive(true);
         const startMs = new Date(data.startTime).getTime();
@@ -249,22 +251,27 @@ const ExamPage = () => {
 
       // Check if inside Waiting Queue (staggered lobby waiting pattern)
       if (data.inWaitingLobby) {
+        const remaining = Math.max(1, Number(data.waitTimeRemaining || 1));
+        wasInLobbyRef.current = true;
         setExam(data);
         setLobbyActive(false);
-        setStaggerTime(data.waitTimeRemaining);
-        if (!initialStaggerWaitTime.current) {
-          initialStaggerWaitTime.current = data.waitTimeRemaining;
+        setStaggerTime(remaining);
+        if (!initialStaggerWaitTime.current || remaining > initialStaggerWaitTime.current) {
+          initialStaggerWaitTime.current = remaining;
         }
         setIsStaggerActive(true);
         return;
       }
 
       // Show ready popup if countdown ended or just left queue
-      if (lobbyActive || initialStaggerWaitTime.current !== null) {
+      if (wasInLobbyRef.current || initialStaggerWaitTime.current !== null) {
         setShowReadyPopup(true);
+        wasInLobbyRef.current = false;
         initialStaggerWaitTime.current = null;
       }
 
+      setIsStaggerActive(false);
+      setStaggerTime(null);
       setLobbyActive(false);
       setTimeLeftToStart(0);
 
@@ -609,7 +616,7 @@ const ExamPage = () => {
       if (source) source.disconnect();
       if (audioContext && audioContext.state !== "closed") audioContext.close();
     };
-  }, [exam?.aiProctorActive, exam?.micMonitor, started, submitted, stream, allowLocalIdeSwitch]);
+  }, [exam?.aiProctorActive, exam?.micMonitor, started, submitted, stream]);
 
   // ==========================================
   // 💻 Screen Share Disconnection Warnings
@@ -619,12 +626,12 @@ const ExamPage = () => {
   const prevScreenStream = useRef<any>(null);
 
   useEffect(() => {
-    if (!started || submitted || isSubmittingOrCompleted.current || !screenShareRequired || allowLocalIdeSwitch) return;
+    if (!started || submitted || isSubmittingOrCompleted.current || !screenShareRequired) return;
     if (prevScreenStream.current && !screenStream) {
       setScreenShareViolationCount((prev) => prev + 1);
     }
     prevScreenStream.current = screenStream;
-  }, [screenStream, started, submitted, screenShareRequired, allowLocalIdeSwitch]);
+  }, [screenStream, started, submitted, screenShareRequired]);
 
   // ==========================================
   // 🖥️ Fullscreen Exit Warnings & Threshold Termination
@@ -635,7 +642,7 @@ const ExamPage = () => {
   const hasEnteredFullscreenOnce = useRef(false);
 
   useEffect(() => {
-    if (!started || submitted || isSubmittingOrCompleted.current || !fullscreenRequired || allowLocalIdeSwitch) return;
+    if (!started || submitted || isSubmittingOrCompleted.current || !fullscreenRequired) return;
 
     if (isFullscreen) {
       hasEnteredFullscreenOnce.current = true;
@@ -655,7 +662,7 @@ const ExamPage = () => {
       });
     }
     prevIsFullscreen.current = isFullscreen;
-  }, [isFullscreen, started, submitted, fullscreenRequired, maxFullscreenExits, tabSwitchCount, faceWarningCount, allowLocalIdeSwitch]);
+  }, [isFullscreen, started, submitted, fullscreenRequired, maxFullscreenExits, tabSwitchCount, faceWarningCount]);
 
   // Lobby face verification effect
   useEffect(() => {
@@ -1017,12 +1024,12 @@ const ExamPage = () => {
 
   // Periodic face analysis loop during active proctored exam
   useEffect(() => {
-    if (!started || submitted || !cameraRequired || !stream || allowLocalIdeSwitch) return;
+    if (!started || submitted || !cameraRequired || !stream) return;
     const interval = setInterval(() => {
       captureFrameAndAnalyze();
     }, 500);
     return () => clearInterval(interval);
-  }, [started, submitted, cameraRequired, stream, captureFrameAndAnalyze, allowLocalIdeSwitch]);
+  }, [started, submitted, cameraRequired, stream, captureFrameAndAnalyze]);
 
   // Run active candidate heartbeat loop
   // - For set-based exams (online_coding, paper_code, coding_hybrid): runs from lobby (to poll set assignment) and during exam
@@ -1069,14 +1076,13 @@ const ExamPage = () => {
               setSubmitted(true);
               document.exitFullscreen?.().catch(() => {});
               Swal.fire({
-                title: "Assessment Finalized",
-                text: "The examiner has finalized your assessment and graded your submission. Your session is now closed.",
+                title: "Question Paper Closed",
+                text: "The administrator has closed this question paper session or the exam period has ended.",
                 icon: "info",
                 confirmButtonColor: "#3b82f6"
               });
             }
           }
-          if (data.allowLocalIdeSwitch !== undefined) setAllowLocalIdeSwitch(data.allowLocalIdeSwitch);
         }
       } catch (err) {
         console.error("Failed to send active status heartbeat:", err);
@@ -1192,7 +1198,12 @@ const ExamPage = () => {
       return;
     }
 
-    if (sections.length > 0) {
+    const isSetBasedExam =
+      exam?.assessmentType === "coding_hybrid" ||
+      exam?.assessmentType === "paper_code" ||
+      exam?.assessmentType === "online_coding";
+
+    if (sections.length > 0 || (isSetBasedExam && exam && !exam.notStartedYet && !exam.inWaitingLobby)) {
       setStarted(true);
       enterFullscreen();
       timer.start();
@@ -1201,8 +1212,20 @@ const ExamPage = () => {
 
     setLoading(true);
     try {
-      const res = await fetch(`${BASE_URL}/exam/${code}`);
+      const parsedStartUser = JSON.parse(localStorage.getItem("user") || "{}");
+      const startEmailParam = parsedStartUser.email ? `?email=${encodeURIComponent(parsedStartUser.email)}` : "";
+      const res = await fetch(`${BASE_URL}/exam/${code}${startEmailParam}`);
       const data = await res.json();
+
+      if (data.inWaitingLobby) {
+        const remaining = Math.max(1, Number(data.waitTimeRemaining || 1));
+        wasInLobbyRef.current = true;
+        setExam(data);
+        setStaggerTime(remaining);
+        initialStaggerWaitTime.current = remaining;
+        setIsStaggerActive(true);
+        return;
+      }
 
       if (!res.ok || data.notStartedYet) {
         Swal.fire({
@@ -1412,7 +1435,7 @@ const ExamPage = () => {
   };
 
   if (loading) {
-    return <Loader />;
+    return <ExamPageSkeleton />;
   }
 
   if (isTerminatedByAdmin) {
@@ -1495,9 +1518,9 @@ const ExamPage = () => {
   // =======================
   if (!started) {
     if (exam && exam.inWaitingLobby) {
-      const waitTime = Math.min(5, staggerTime !== null ? staggerTime : (exam.waitTimeRemaining || 5));
-      const totalWaitTime = Math.min(5, initialStaggerWaitTime.current || exam.waitTimeRemaining || 5);
-      const progressPercent = ((totalWaitTime - waitTime) / totalWaitTime) * 100;
+      const waitTime = Math.max(0, staggerTime !== null ? staggerTime : (exam.waitTimeRemaining || 0));
+      const totalWaitTime = Math.max(1, initialStaggerWaitTime.current || exam.waitTimeRemaining || waitTime || 1);
+      const progressPercent = Math.min(100, Math.max(0, ((totalWaitTime - waitTime) / totalWaitTime) * 100));
 
       // SVG countdown ring
       const circleRadius = 80;
@@ -2045,7 +2068,7 @@ const ExamPage = () => {
   // =======================
   // NETWORK CONNECTION DISCONNECTED BLOCKER
   // =======================
-  if (started && !submitted && exam?.aiProctorActive && exam?.trackInternetIssues && !isOnline && !allowLocalIdeSwitch) {
+  if (started && !submitted && exam?.aiProctorActive && exam?.trackInternetIssues && !isOnline) {
     return (
       <div className="fixed inset-0 z-[9999] bg-slate-950 flex flex-col items-center justify-center text-white p-6 font-sans">
         <div className="absolute inset-0 bg-gradient-to-b from-blue-955/20 via-transparent to-slate-955/40 pointer-events-none" />
@@ -2069,7 +2092,7 @@ const ExamPage = () => {
   // =======================
   // SCREEN SHARING DISCONNECTED BLOCKER
   // =======================
-  if (started && !submitted && screenShareRequired && !screenStream && !allowLocalIdeSwitch) {
+  if (started && !submitted && screenShareRequired && !screenStream) {
     return (
       <div className="fixed inset-0 z-[9999] bg-slate-950 flex flex-col items-center justify-center text-white p-6 font-sans">
         <div className="absolute inset-0 bg-gradient-to-b from-blue-955/20 via-transparent to-slate-955/40 pointer-events-none" />
@@ -2100,7 +2123,7 @@ const ExamPage = () => {
   // =======================
   // FULLSCREEN EXITED BLOCKER
   // =======================
-  if (started && !submitted && fullscreenRequired && !isFullscreen && !allowLocalIdeSwitch) {
+  if (started && !submitted && fullscreenRequired && !isFullscreen) {
     return (
       <div className="fixed inset-0 z-[9999] bg-slate-950 flex flex-col items-center justify-center text-white p-6 font-sans">
         <div className="absolute inset-0 bg-gradient-to-b from-blue-955/20 via-transparent to-slate-955/40 pointer-events-none" />
@@ -2145,7 +2168,7 @@ const ExamPage = () => {
   return (
     <div className={exam?.assessmentType === "online_coding" ? "h-screen max-h-screen overflow-hidden flex flex-col bg-[#1e1e1e] relative font-roboto select-none" : "min-h-screen bg-[#f3f4f6] relative font-roboto select-none"}>
       {/* OFFLINE STATUS BANNER */}
-      {!isOnline && !allowLocalIdeSwitch && (
+      {!isOnline && (
         <div className="sticky top-0 z-[100] bg-amber-600 text-white text-xs font-bold py-2.5 px-4 text-center flex items-center justify-center gap-2 shadow-md animate-pulse">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>Internet Disconnected. All progress is cached locally. Synced automatically once connection is restored. Do not close this browser tab.</span>
@@ -2174,7 +2197,7 @@ const ExamPage = () => {
       )}
 
       {/* WARNING MODAL */}
-      {showWarning && !allowLocalIdeSwitch && (
+      {showWarning && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
           <div className="bg-white p-6 rounded-md shadow-lg w-[350px] text-center font-roboto">
             <AlertTriangle className="mx-auto mb-2 text-red-600 h-10 w-10 animate-bounce" />
@@ -2916,42 +2939,23 @@ const ExamPage = () => {
           <div className="bg-white border border-gray-200 rounded-md shadow-sm p-6 flex-1 flex flex-col min-h-[400px]">
             {exam?.assessmentType === "coding_hybrid" ? (
               <div className="flex-1 flex flex-col space-y-5 text-left">
-                {/* IDE ACCESS & PROCTOR STATUS BANNER */}
-                {allowLocalIdeSwitch ? (
-                  <div className="bg-purple-900 text-white p-4 rounded-xl shadow-md border border-purple-700 flex items-center justify-between animate-pulse">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-purple-800 flex items-center justify-center text-amber-400 shrink-0">
-                        <Zap className="h-6 w-6" />
-                      </div>
-                      <div>
-                        <div className="text-sm font-extrabold text-amber-300">⚡ Local IDE Access UNLOCKED by Examiner</div>
-                        <div className="text-xs text-purple-200 font-medium">
-                          You may now switch to your local IDE (VS Code, Code::Blocks, Terminal) to write and execute your code. Tab switch warnings are temporarily paused.
-                        </div>
+                {/* SHARED QUESTION PAPER STATUS BANNER */}
+                <div className="bg-blue-50 border border-blue-200 text-blue-900 p-4 rounded-xl shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 shrink-0">
+                      <FileText className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-blue-950">Shared Question Paper Active (Secure Panel Mode)</div>
+                      <div className="text-xs text-blue-700 font-medium">
+                        View your assigned question paper inside the secure panel. This paper closes automatically when the timer expires or when closed by the admin.
                       </div>
                     </div>
-                    <span className="bg-purple-800 border border-purple-600 px-3 py-1 rounded-lg text-xs font-black text-amber-400 uppercase tracking-wider shrink-0">
-                      IDE Execution Active
-                    </span>
                   </div>
-                ) : (
-                  <div className="bg-blue-50 border border-blue-200 text-blue-900 p-4 rounded-xl shadow-sm flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-700 shrink-0">
-                        <FileText className="h-6 w-6" />
-                      </div>
-                      <div>
-                        <div className="text-sm font-bold text-blue-950">📝 Phase 1: Physical Paper Logic Writing</div>
-                        <div className="text-xs text-blue-700 font-medium">
-                          Write your algorithm on physical paper and present to examiner. Fullscreen security is active. Do not switch tabs.
-                        </div>
-                      </div>
-                    </div>
-                    <span className="bg-blue-200 text-blue-800 px-3 py-1 rounded-lg text-xs font-bold uppercase shrink-0">
-                      Paper Writing Phase
-                    </span>
-                  </div>
-                )}
+                  <span className="bg-blue-200 text-blue-800 px-3 py-1 rounded-lg text-xs font-bold uppercase shrink-0">
+                    Panel Active
+                  </span>
+                </div>
 
                 {/* QUESTION SET HEADER & DETAILS */}
                 <div className="bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 space-y-4 shadow-md text-left">
@@ -2960,18 +2964,12 @@ const ExamPage = () => {
                       <span className="bg-purple-600 text-white px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider">
                         {assignedSet || currentSetObj?.setName || "Set A"}
                       </span>
-                      <span className="text-xs font-bold text-slate-400">Coding Assessment Question Paper</span>
+                      <span className="text-xs font-bold text-slate-400">Written Test Question Paper</span>
                     </div>
 
                     <div className="flex items-center gap-2 text-xs font-bold">
-                      <span className="bg-slate-800 text-slate-300 px-2.5 py-1 rounded-md">
-                        Paper Marks: {currentSetObj?.paperMaxMarks || 50}
-                      </span>
-                      <span className="bg-slate-800 text-slate-300 px-2.5 py-1 rounded-md">
-                        Execution Marks: {currentSetObj?.executionMaxMarks || 50}
-                      </span>
-                      <span className="bg-emerald-950 text-emerald-400 border border-emerald-800 px-2.5 py-1 rounded-md font-extrabold">
-                        Total: {(currentSetObj?.paperMaxMarks || 50) + (currentSetObj?.executionMaxMarks || 50)} Marks
+                      <span className="bg-slate-800 text-purple-300 border border-purple-500/30 px-2.5 py-1 rounded-md">
+                        Paper Test Only (No Execution)
                       </span>
                     </div>
                   </div>
@@ -3289,11 +3287,11 @@ const ExamPage = () => {
               <>
                 <div className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
                   <Shield className="h-4 w-4 text-blue-600" />
-                  <span>Physical Paper & Local IDE Evaluation Mode active.</span>
+                  <span>Shared Question Paper Active (Secure Panel Mode).</span>
                 </div>
                 <div className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-3.5 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                  <span>Evaluation In Progress (Examiner will submit exam upon grading)</span>
+                  <span>Paper Active (Closes automatically on timer end or by Administrator)</span>
                 </div>
               </>
             ) : (
@@ -3361,7 +3359,7 @@ const ExamPage = () => {
           </div>
 
           {/* PROCTOR CAMERA FEED CARD */}
-          {cameraRequired && !allowLocalIdeSwitch && (
+          {cameraRequired && (
             <div className="bg-white border border-gray-200 rounded-md shadow-sm p-4 flex flex-col gap-3">
               <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider flex justify-between items-center">
                 <span>AI Proctor Feed</span>

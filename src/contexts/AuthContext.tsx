@@ -6,6 +6,7 @@ import React, {
   useEffect
 } from "react";
 import { User } from "@/types/exam";
+import { clearCodingToken } from "@/services/codingApi";
 
 interface AuthContextType {
   user: User | null;
@@ -133,6 +134,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const logout = useCallback(() => {
     setUser(null);
     localStorage.removeItem("user");
+    clearCodingToken();
+    try {
+      sessionStorage.removeItem("sepCodingTabSessionId");
+    } catch {}
   }, []);
 
   return (

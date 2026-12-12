@@ -7,8 +7,8 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { ExamStoreProvider } from "@/contexts/ExamStoreContext";
 
-import AdminDashboard from "./pages/AdminDashboard";
-import SystemAdminPanel from "./pages/SystemAdminPanel";
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const SystemAdminPanel = lazy(() => import("./pages/SystemAdminPanel"));
 import CoreAdminRoute from "@/routes/CoreAdminRoute";
 import SystemAdminRoute from "@/routes/SystemAdminRoute";
 
@@ -19,6 +19,8 @@ const ExamPage = lazy(() => import("./pages/ExamPage"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 const SignupPage = lazy(() => import("./pages/Signup"));
 const CoreAdminLogin = lazy(() => import("./pages/CoreAdminLogin"));
+const CodingExamWorkspacePage = lazy(() => import("./pages/CodingExamWorkspacePage"));
+const InterviewSessionPage = lazy(() => import("./pages/InterviewSessionPage"));
 
 const queryClient = new QueryClient();
 
@@ -46,21 +48,23 @@ const App = () => (
         <ExamStoreProvider>
           <BrowserRouter>
             <Suspense fallback={
-              <div className="h-screen w-screen bg-background flex flex-col items-center justify-center text-foreground font-sans">
-                <div className="relative w-20 h-20 flex items-center justify-center">
-                  <div className="absolute inset-0 border-4 border-primary/20 border-t-primary rounded-full animate-spin"></div>
-                  <div className="w-10 h-10 bg-primary/10 rounded-full flex items-center justify-center border border-primary/30">
-                    <span className="text-primary font-bold text-sm select-none">SEP</span>
-                  </div>
+              <div className="h-screen w-screen bg-slate-50 flex flex-col items-center justify-center text-slate-700 font-sans">
+                <div className="fixed top-0 left-0 right-0 h-1 bg-slate-200 overflow-hidden">
+                  <div className="h-full w-1/3 bg-blue-600 animate-pulse rounded-r-full" />
                 </div>
-                <div className="mt-5 text-sm text-muted-foreground animate-pulse font-medium tracking-wide">
-                  Configuring exam workstation...
+                <div className="relative w-12 h-12 flex items-center justify-center">
+                  <div className="absolute inset-0 border-[3px] border-blue-100 border-t-blue-600 rounded-full animate-spin" />
+                  <span className="text-blue-700 font-black text-[10px] select-none">SEP</span>
+                </div>
+                <div className="mt-3 text-xs text-slate-500 font-semibold tracking-wide">
+                  Loading workspace...
                 </div>
               </div>
             }>
               <Routes>
                 <Route path="/" element={<LandingPage />} />
-                <Route path="/coreadmin-login" element={<CoreAdminLogin />} />
+                <Route path="/coreadmin-login" element={<CoreAdminLogin initialRole="admin" />} />
+                <Route path="/examiner-login" element={<CoreAdminLogin initialRole="examiner" />} />
                 <Route
                   path="/coreadmin"
                   element={
@@ -96,6 +100,22 @@ const App = () => (
                   }
                 />
                 <Route path="/exam/:code" element={<ExamPage />} />
+                <Route
+                  path="/coding-exam/:examId"
+                  element={
+                    <ProtectedRoute role="student">
+                      <CodingExamWorkspacePage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/interview/:templateId"
+                  element={
+                    <ProtectedRoute role="student">
+                      <InterviewSessionPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>

@@ -7,7 +7,14 @@ import CreateExamDialog from "@/components/CreateExamDialog";
 import TrafficManagement from "@/components/TrafficManagement";
 import UsersManagement from "@/components/UsersManagement";
 import SetAllocationManagement from "@/components/SetAllocationManagement";
+import CodingQuestionBank from "@/components/coding/CodingQuestionBank";
+import CodingAdminReports from "@/components/coding/CodingAdminReports";
+import InterviewManagementHub from "@/components/interview/InterviewManagementHub";
+import InterviewAnalyticsDashboard from "@/components/interview/InterviewAnalyticsDashboard";
+import { codingApi, getCodingToken } from "@/services/codingApi";
+import { interviewApi } from "@/services/interviewApi";
 import Loader from "@/components/Loader";
+import { TableSkeleton, AnalysisSkeleton } from "@/components/ui/SkeletonPresets";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -53,6 +60,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
+  FileSpreadsheet,
+  Mic,
 } from "lucide-react";
 
 function getGoogleDriveEmbedUrl(url: string): string {
@@ -83,15 +92,161 @@ const AdminDashboard = () => {
   const { logout } = useAuth();
   const [exams, setExams] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingModuleStats, setLoadingModuleStats] = useState(false);
+  const [dashboardDriveTab, setDashboardDriveTab] = useState<"exams" | "coding" | "interviews">("exams");
+  const [moduleStats, setModuleStats] = useState<{
+    codingExams: any[];
+    codingTotalExams: number;
+    codingActiveExams: number;
+    codingBankCount: number;
+    codingTotalCandidates: number;
+    codingAttempting: number;
+    codingSubmissions: number;
+    codingViolations: number;
+    interviewTemplates: any[];
+    interviewTotalTemplates: number;
+    interviewActiveTemplates: number;
+    interviewBankCount: number;
+    interviewConducted: number;
+    interviewCompleted: number;
+    interviewActiveNow: number;
+    interviewAvgScore: number;
+    interviewHighScore: number;
+    interviewPassRate: number;
+    totalStudents: number;
+    totalServers: number;
+    onlineServers: number;
+  }>({
+    codingExams: [],
+    codingTotalExams: 0,
+    codingActiveExams: 0,
+    codingBankCount: 0,
+    codingTotalCandidates: 0,
+    codingAttempting: 0,
+    codingSubmissions: 0,
+    codingViolations: 0,
+    interviewTemplates: [],
+    interviewTotalTemplates: 0,
+    interviewActiveTemplates: 0,
+    interviewBankCount: 0,
+    interviewConducted: 0,
+    interviewCompleted: 0,
+    interviewActiveNow: 0,
+    interviewAvgScore: 0,
+    interviewHighScore: 0,
+    interviewPassRate: 0,
+    totalStudents: 0,
+    totalServers: 0,
+    onlineServers: 0,
+  });
+
+  const isSystemAdmin = useMemo(() => {
+    try {
+      const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
+      if (storedUser?.role === "examiner") return false;
+      const isCoreAdminKey = localStorage.getItem("coreAdmin") === "true";
+      return storedUser?.role === "admin" || storedUser?.email === "coreadmin@secureexam.com" || isCoreAdminKey;
+    } catch (e) {
+      return false;
+    }
+  }, []);
+
+  const fetchDashboardModuleStats = useCallback(async () => {
+    setLoadingModuleStats(true);
+    try {
+      const hasCodingAuth = Boolean(getCodingToken()) || (await interviewApi.ensureAdminSession());
+      const [
+        codingExamsRes,
+        codingBankRes,
+        codingOverviewRes,
+        interviewTplRes,
+        interviewBankRes,
+        interviewAnalyticsRes,
+        studentsRes,
+        telemetryRes,
+      ] = await Promise.allSettled([
+        hasCodingAuth ? codingApi.listAdminExams() : Promise.resolve(null),
+        hasCodingAuth ? codingApi.listBankQuestions({ includeArchived: false }) : Promise.resolve(null),
+        hasCodingAuth ? codingApi.getAdminReportsOverview() : Promise.resolve(null),
+        hasCodingAuth ? interviewApi.listTemplates() : Promise.resolve(null),
+        hasCodingAuth ? interviewApi.listQuestions({ includeArchived: false }) : Promise.resolve(null),
+        hasCodingAuth ? interviewApi.getAdminAnalyticsOverview() : Promise.resolve(null),
+        isSystemAdmin ? axiosInstance.get("/auth/students") : Promise.resolve(null),
+        isSystemAdmin ? axiosInstance.get("/traffic/telemetry-history") : Promise.resolve(null),
+      ]);
+
+      const cExams =
+        codingExamsRes.status === "fulfilled" && Array.isArray(codingExamsRes.value?.exams)
+          ? codingExamsRes.value.exams
+          : [];
+      const cBank =
+        codingBankRes.status === "fulfilled" && Array.isArray(codingBankRes.value?.questions)
+          ? codingBankRes.value.questions.length
+          : 0;
+      const cOverview = codingOverviewRes.status === "fulfilled" ? codingOverviewRes.value : null;
+
+      const iTemplates =
+        interviewTplRes.status === "fulfilled" && Array.isArray(interviewTplRes.value?.templates)
+          ? interviewTplRes.value.templates
+          : [];
+      const iBank =
+        interviewBankRes.status === "fulfilled" && Array.isArray(interviewBankRes.value?.questions)
+          ? interviewBankRes.value.questions.length
+          : 0;
+      const iOverview = interviewAnalyticsRes.status === "fulfilled" ? interviewAnalyticsRes.value : null;
+
+      const sList =
+        studentsRes.status === "fulfilled" && Array.isArray(studentsRes.value?.data)
+          ? studentsRes.value.data
+          : [];
+      const tServers =
+        telemetryRes.status === "fulfilled" && Array.isArray(telemetryRes.value?.data?.servers)
+          ? telemetryRes.value.data.servers
+          : [];
+
+      setModuleStats({
+        codingExams: cExams,
+        codingTotalExams: cOverview?.dashboardStats?.totalExams ?? cExams.length,
+        codingActiveExams: cOverview?.dashboardStats?.activeExams ?? cExams.filter((x: any) => x.status === "published").length,
+        codingBankCount: cBank,
+        codingTotalCandidates: cOverview?.dashboardStats?.totalCandidates ?? 0,
+        codingAttempting: cOverview?.dashboardStats?.candidatesAttempting ?? 0,
+        codingSubmissions: cOverview?.dashboardStats?.totalSubmissions ?? 0,
+        codingViolations: cOverview?.securityReport?.summary?.totalEvents ?? 0,
+        interviewTemplates: iTemplates,
+        interviewTotalTemplates: iTemplates.length,
+        interviewActiveTemplates: iTemplates.filter((t: any) => t.isEnabled).length,
+        interviewBankCount: iBank,
+        interviewConducted: iOverview?.summary?.totalInterviewsConducted ?? 0,
+        interviewCompleted: iOverview?.summary?.completedInterviews ?? 0,
+        interviewActiveNow: iOverview?.activeSessions?.length ?? 0,
+        interviewAvgScore: iOverview?.summary?.averageScorePercentage ?? 0,
+        interviewHighScore: iOverview?.summary?.highestScorePercentage ?? 0,
+        interviewPassRate: iOverview?.summary?.passRatePercentage ?? 0,
+        totalStudents: sList.length,
+        totalServers: tServers.length,
+        onlineServers: tServers.filter((s: any) => s.isActive && s.status === "online").length,
+      });
+    } catch (err) {
+      console.error("Failed to fetch dashboard cross-module stats:", err);
+    } finally {
+      setLoadingModuleStats(false);
+    }
+  }, [isSystemAdmin]);
+
+  useEffect(() => {
+    fetchDashboardModuleStats();
+  }, [fetchDashboardModuleStats]);
 
   const fetchExams = useCallback(async (silent = false) => {
     try {
       const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
-      let url = `${BASE_URL}/exam/all`;
+      const params = new URLSearchParams({ summary: "1" });
       const userIdentifier = storedUser?.email || storedUser?.username;
       if (storedUser && storedUser.role === "examiner" && userIdentifier) {
-        url += `?createdBy=${encodeURIComponent(userIdentifier)}`;
+        params.set("createdBy", userIdentifier);
       }
+      const url = `${BASE_URL}/exam/all?${params.toString()}`;
 
       const res = await fetch(url);
       const data = await res.json();
@@ -109,20 +264,8 @@ const AdminDashboard = () => {
       setLoading(false);
     }
   }, []);
-  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "monitoring" | "coding_eval" | "set_allocation" | "settings" | "profile" | "questions" | "analysis" | "traffic" | "users_mgmt">("dashboard");
-  const [selectedExamCodeForCodingEval, setSelectedExamCodeForCodingEval] = useState<string>("");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "paper_code" | "interviews" | "interview_analytics" | "monitoring" | "coding_bank" | "coding_reports" | "set_allocation" | "settings" | "profile" | "questions" | "analysis" | "traffic" | "users_mgmt">("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
-
-  const isSystemAdmin = useMemo(() => {
-    try {
-      const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
-      if (storedUser?.role === "examiner") return false;
-      const isCoreAdminKey = localStorage.getItem("coreAdmin") === "true";
-      return storedUser?.role === "admin" || storedUser?.email === "coreadmin@secureexam.com" || isCoreAdminKey;
-    } catch (e) {
-      return false;
-    }
-  }, []);
 
   // 📐 Sidebar Collapse & Targeted Component Refresh States
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -159,19 +302,6 @@ const AdminDashboard = () => {
     setProfileEmail(savedAdmin.email);
     setProfilePassword(savedAdmin.password);
   }, [activeTab]);
-
-  // Auto-select first coding_hybrid exam when opening Coding Evaluator tab
-  useEffect(() => {
-    if (activeTab === "coding_eval" && exams.length > 0) {
-      const codingExams = exams.filter((ex) => ex.assessmentType === "coding_hybrid");
-      if (codingExams.length > 0) {
-        if (!selectedExamCodeForCodingEval || !codingExams.some(e => e.examCode === selectedExamCodeForCodingEval)) {
-          setSelectedExamCodeForCodingEval(codingExams[0].examCode);
-          setMonitorExam(codingExams[0]);
-        }
-      }
-    }
-  }, [activeTab, exams, selectedExamCodeForCodingEval]);
 
   const handleUpdateProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -253,14 +383,39 @@ const AdminDashboard = () => {
   const [selectedExamCodeForQuestions, setSelectedExamCodeForQuestions] = useState("");
   const [selectedSetPreviewIndex, setSelectedSetPreviewIndex] = useState<number>(0);
 
+  const ensureFullExam = useCallback(async (exam: any) => {
+    if (!exam) return null;
+    if (Array.isArray(exam.questions)) return exam;
+    try {
+      const res = await fetch(`${BASE_URL}/exam/admin-details/${encodeURIComponent(exam.examCode)}`);
+      if (!res.ok) return exam;
+      const data = await res.json();
+      if (data?.exam) {
+        setExams((prev) =>
+          prev.map((ex) => (ex.examCode === data.exam.examCode ? data.exam : ex))
+        );
+        return data.exam;
+      }
+    } catch (err) {
+      console.error("Failed to load full exam details", err);
+    }
+    return exam;
+  }, []);
+
   useEffect(() => {
     if (selectedExamCodeForQuestions && exams.length > 0) {
       const found = exams.find((ex) => ex.examCode === selectedExamCodeForQuestions);
       if (found) {
-        setManagingExamQuestions(found);
+        if (Array.isArray(found.questions)) {
+          setManagingExamQuestions(found);
+        } else {
+          ensureFullExam(found).then((full) => {
+            if (full) setManagingExamQuestions(full);
+          });
+        }
       }
     }
-  }, [exams, selectedExamCodeForQuestions]);
+  }, [exams, selectedExamCodeForQuestions, ensureFullExam]);
   const [selectedExamCodeForAnalysis, setSelectedExamCodeForAnalysis] = useState("");
   const [scorecardSearchQuery, setScorecardSearchQuery] = useState("");
   const [scorecardStatusFilter, setScorecardStatusFilter] = useState("all");
@@ -369,7 +524,11 @@ const AdminDashboard = () => {
     setLoadingAnalysis(true);
     setAnalysisResults([]);
     try {
-      const res = await fetch(`${BASE_URL}/exam/results/${exam.examCode}`);
+      const [fullExam, res] = await Promise.all([
+        ensureFullExam(exam),
+        fetch(`${BASE_URL}/exam/results/${exam.examCode}`)
+      ]);
+      if (fullExam) setViewingExamAnalysis(fullExam);
       const data = await res.json();
       if (res.ok) {
         setAnalysisResults(data);
@@ -836,11 +995,13 @@ const AdminDashboard = () => {
     };
   }, [viewingExamAnalysis, analysisResults]);
 
-  const handleOpenQuestions = (exam: any) => {
+  const handleOpenQuestions = async (exam: any) => {
     setSelectedExamCodeForQuestions(exam.examCode);
     setManagingExamQuestions(exam);
     setEditingQuestionIndex(null);
     setActiveTab("questions");
+    const full = await ensureFullExam(exam);
+    if (full) setManagingExamQuestions(full);
   };
 
   const handleStartAddQuestion = () => {
@@ -1229,11 +1390,14 @@ const AdminDashboard = () => {
     }
 
     try {
-      const res = await fetch(`${BASE_URL}/exam/results/${monitorExam.examCode}`);
-      const dbResults = res.ok ? await res.json() : [];
-
-      const candidatesRes = await fetch(`${BASE_URL}/exam/active-candidates/${monitorExam.examCode}`);
-      const activeCands = candidatesRes.ok ? await candidatesRes.json() : {};
+      const [res, candidatesRes] = await Promise.all([
+        fetch(`${BASE_URL}/exam/results/${monitorExam.examCode}`),
+        fetch(`${BASE_URL}/exam/active-candidates/${monitorExam.examCode}`),
+      ]);
+      const [dbResults, activeCands] = await Promise.all([
+        res.ok ? res.json() : Promise.resolve([]),
+        candidatesRes.ok ? candidatesRes.json() : Promise.resolve({}),
+      ]);
 
       setActiveCandidates(activeCands);
 
@@ -1467,73 +1631,59 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleUpdateCodingMarks = async (examCode: string, email: string, paperLogicMarks: number, executionOutputMarks: number) => {
-    try {
-      if (!examCode || !email) return;
-      const key = `updateMarks_${email}`;
-      setActionState(key, true, `Saving evaluation marks for ${email}...`);
-
-      const res = await fetch(`${BASE_URL}/exam/coding/update-marks/${examCode}/${encodeURIComponent(email)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paperLogicMarks, executionOutputMarks })
-      });
-      if (res.ok) {
-        await fetchUpdates();
-        Swal.fire({
-          title: "Marks Saved",
-          text: `Updated marks for ${email}: Paper (${paperLogicMarks}) + Output (${executionOutputMarks}) = Total (${paperLogicMarks + executionOutputMarks})`,
-          icon: "success",
-          confirmButtonColor: "#3b82f6"
-        });
-      }
-    } catch (err) {
-      console.error("Update marks error:", err);
-    } finally {
-      setActionState(`updateMarks_${email}`, false);
+  const handleCloseAllCodingPapers = async () => {
+    if (!monitorExam?.examCode) return;
+    const activeCount = results.filter((r) => !(r.codingPhase === "completed" || !!r.submittedAt || (r._id && !r._id.toString().startsWith("active-")))).length;
+    if (activeCount === 0) {
+      Swal.fire("Nothing to Close", "All active question paper sessions are already closed.", "info");
+      return;
     }
-  };
+    const confirm = await Swal.fire({
+      title: `Close All Active Papers (${activeCount})?`,
+      text: `Close the shared question paper session for all active students on [${monitorExam.examCode}]?`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#e11d48",
+      confirmButtonText: "Yes, Close All Papers",
+    });
+    if (!confirm.isConfirmed) return;
 
-  const handleToggleIdeAccess = async (examCode: string, email: string, allowLocalIdeSwitch: boolean) => {
+    setActionState("closeAllPapers", true, "Closing active question paper sessions...");
     try {
-      if (!examCode || !email) return;
-      const key = `toggleIde_${email}`;
-      setActionState(key, true, allowLocalIdeSwitch ? `Unlocking Local IDE access for ${email}...` : `Locking Local IDE access for ${email}...`);
-
-      const res = await fetch(`${BASE_URL}/exam/coding/toggle-ide-access/${examCode}/${encodeURIComponent(email)}`, {
+      const res = await fetch(`${BASE_URL}/exam/coding/close-all/${monitorExam.examCode}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allowLocalIdeSwitch })
       });
+      const data = await res.json();
       if (res.ok) {
         await fetchUpdates();
         Swal.fire({
-          title: allowLocalIdeSwitch ? "IDE Unlocked" : "IDE Locked",
-          text: allowLocalIdeSwitch ? `Candidate ${email} can now switch to local IDE for code execution.` : `Local IDE switching locked for ${email}.`,
-          icon: "info",
-          confirmButtonColor: "#3b82f6"
+          title: "Question Papers Closed",
+          text: data.message || `Closed ${data.closedCount || activeCount} active session(s).`,
+          icon: "success",
+          confirmButtonColor: "#10b981",
         });
       }
     } catch (err) {
-      console.error("Toggle IDE access error:", err);
+      console.error("Close all papers error:", err);
+      Swal.fire("Error", "Failed to close active question papers.", "error");
     } finally {
-      setActionState(`toggleIde_${email}`, false);
+      setActionState("closeAllPapers", false);
     }
   };
 
   const handleCompleteCodingExam = async (examCode: string, email: string) => {
     if (!examCode || !email) return;
     const confirm = await Swal.fire({
-      title: "Mark Exam Completed?",
-      text: `Finalize evaluation and email performance scorecard report to ${email}?`,
+      title: "Close Active Paper Session?",
+      text: `Close the shared question paper session for ${email}?`,
       icon: "question",
       showCancelButton: true,
-      confirmButtonColor: "#10b981",
-      confirmButtonText: "Yes, Complete & Send Email"
+      confirmButtonColor: "#4f46e5",
+      confirmButtonText: "Yes, Close Paper"
     });
     if (confirm.isConfirmed) {
       const key = `completeExam_${email}`;
-      setActionState(key, true, `Finalizing evaluation & dispatching scorecard email to ${email}...`);
+      setActionState(key, true, `Closing paper session for ${email}...`);
 
       try {
         setResults((prev) =>
@@ -1550,8 +1700,8 @@ const AdminDashboard = () => {
         if (res.ok) {
           await fetchUpdates();
           Swal.fire({
-            title: "Exam Completed",
-            text: `Evaluation finalized and scorecard report emailed to ${email}!`,
+            title: "Paper Session Closed",
+            text: `Question paper session closed for ${email}.`,
             icon: "success",
             confirmButtonColor: "#10b981"
           });
@@ -1572,7 +1722,7 @@ const AdminDashboard = () => {
       if (customTask) {
         await customTask();
       } else {
-        await fetchExams(true);
+        await Promise.all([fetchExams(true), fetchDashboardModuleStats()]);
         if (monitorExam) await fetchUpdates();
       }
     } catch (err) {
@@ -1595,7 +1745,7 @@ const AdminDashboard = () => {
     }
 
     if (isExaminer) {
-      navigate("/login");
+      navigate("/examiner-login");
     } else {
       navigate("/coreadmin-login");
     }
@@ -1627,7 +1777,8 @@ const AdminDashboard = () => {
     const XLSX = await import("xlsx");
 
     // Get questions from the exam for per-question time mapping
-    const examData = exams.find((e: any) => e.examCode === examCode);
+    const foundExam = exams.find((e: any) => e.examCode === examCode);
+    const examData = foundExam ? await ensureFullExam(foundExam) : null;
     const questions = examData?.questions || [];
 
     const dataToExport = results.map((r: any, index: number) => {
@@ -1637,15 +1788,21 @@ const AdminDashboard = () => {
       const totalMins = Math.floor(totalSecs / 60);
       const remainingSecs = totalSecs % 60;
 
+      const isPaperCodeDrive = isPaperCodeType(examData?.assessmentType || foundExam?.assessmentType);
       const row: any = {
         "S.No": index + 1,
         "Student Name": r.studentName,
         "Roll Number": r.studentRollNumber || "N/A",
         "Student Email": r.studentEmail || "N/A",
-        "Score Obtained (Net)": r.score,
-        "Positive Marks Obtained": r.isActive ? "-" : (r.positiveMarks || 0),
-        "Negative Marks Obtained": r.isActive ? "-" : (r.negativeMarks || 0),
-        "Total Marks": r.totalMarks,
+        ...(isPaperCodeDrive
+          ? { "Assigned Set": r.assignedSet || "Unassigned" }
+          : {
+              "Score Obtained (Net)": r.score,
+              "Positive Marks Obtained": r.isActive ? "-" : (r.positiveMarks || 0),
+              "Negative Marks Obtained": r.isActive ? "-" : (r.negativeMarks || 0),
+              "Total Marks": r.totalMarks,
+              "Email Sent": r.isEmailed ? "Yes" : "No",
+            }),
         "Total Time Spent": `${totalMins}m ${remainingSecs}s`,
         "Tab Switches": r.tabSwitchCount || 0,
         "Face Warnings": r.faceWarningCount || 0,
@@ -1662,7 +1819,6 @@ const AdminDashboard = () => {
               : (r.tabSwitched || (r.faceWarningCount && r.faceWarningCount > 0))
                 ? "WARNING FLAGGED" 
                 : "CLEAN",
-        "Email Sent": r.isEmailed ? "Yes" : "No",
         "Submission Date": r.submittedAt ? new Date(r.submittedAt).toLocaleString() : "N/A"
       };
 
@@ -1771,14 +1927,15 @@ const AdminDashboard = () => {
   };
 
   // 🔥 OPEN CLONE MODAL
-  const handleOpenClone = (exam: any) => {
-    setCloningExam(exam);
-    setCloneTitle(`Copy of ${exam.title}`);
+  const handleOpenClone = async (exam: any) => {
+    const fullExam = (await ensureFullExam(exam)) || exam;
+    setCloningExam(fullExam);
+    setCloneTitle(`Copy of ${fullExam.title}`);
     setCloneCode("");
-    setCloneDuration(String(exam.duration || 60));
-    setCloneStartTime(toLocalISOString(exam.startTime));
-    setCloneEndTime(toLocalISOString(exam.endTime));
-    setCloneCameraMonitor(exam.cameraMonitor || false);
+    setCloneDuration(String(fullExam.duration || 60));
+    setCloneStartTime(toLocalISOString(fullExam.startTime));
+    setCloneEndTime(toLocalISOString(fullExam.endTime));
+    setCloneCameraMonitor(fullExam.cameraMonitor || false);
   };
 
   // 🔥 CREATE CLONED EXAM
@@ -1888,6 +2045,11 @@ const AdminDashboard = () => {
     }
   };
 
+  const isPaperCodeType = useCallback(
+    (type?: string) => type === "paper_code" || type === "coding_hybrid",
+    []
+  );
+
   // Memoized examinations filtering with Examiner-Wise filter
   const filteredExams = useMemo(() => {
     return exams.filter((exam) => {
@@ -1903,10 +2065,30 @@ const AdminDashboard = () => {
     });
   }, [exams, searchQuery, selectedExaminerFilter]);
 
+  const standardExamsList = useMemo(
+    () => exams.filter((exam) => !isPaperCodeType(exam.assessmentType) && exam.assessmentType !== "online_coding"),
+    [exams, isPaperCodeType]
+  );
+
+  const paperCodeExamsList = useMemo(
+    () => exams.filter((exam) => isPaperCodeType(exam.assessmentType)),
+    [exams, isPaperCodeType]
+  );
+
+  const filteredStandardExams = useMemo(
+    () => filteredExams.filter((exam) => !isPaperCodeType(exam.assessmentType) && exam.assessmentType !== "online_coding"),
+    [filteredExams, isPaperCodeType]
+  );
+
+  const filteredPaperCodeExams = useMemo(
+    () => filteredExams.filter((exam) => isPaperCodeType(exam.assessmentType)),
+    [filteredExams, isPaperCodeType]
+  );
+
   // Memoized metrics calculations for performance optimization
   const totalQuestionsPool = useMemo(() => {
-    return exams.reduce((sum, e) => sum + (e.questions?.length || 0), 0);
-  }, [exams]);
+    return standardExamsList.reduce((sum, e) => sum + (Array.isArray(e.questions) ? e.questions.length : (e.questionCount || 0)), 0);
+  }, [standardExamsList]);
 
   const averageDuration = useMemo(() => {
     return exams.length > 0
@@ -1915,12 +2097,8 @@ const AdminDashboard = () => {
   }, [exams]);
 
   const sumAggregateMarks = useMemo(() => {
-    return exams.reduce((sum, exam) => sum + calculateTotalMarks(exam.questions), 0);
-  }, [exams]);
-
-  if (loading) {
-    return <Loader />;
-  }
+    return standardExamsList.reduce((sum, exam) => sum + (Array.isArray(exam.questions) ? calculateTotalMarks(exam.questions) : (exam.totalMarks || 0)), 0);
+  }, [standardExamsList]);
 
   return (
     <>
@@ -1933,11 +2111,11 @@ const AdminDashboard = () => {
       {/* ======================================= */}
       {/* 📁 SIDEBAR NAVIGATION PANEL */}
       {/* ======================================= */}
-      <aside className={`${isSidebarCollapsed ? "w-20 p-3" : "w-64 p-6"} h-full bg-slate-900 text-slate-300 flex flex-col justify-between flex-shrink-0 border-r border-slate-950 transition-all duration-300 relative z-20`}>
-        <div className="space-y-6">
+      <aside className={`${isSidebarCollapsed ? "w-20 p-3" : "w-64 p-4"} h-full bg-slate-900 text-slate-300 flex flex-col justify-between flex-shrink-0 border-r border-slate-950 transition-all duration-300 relative z-20`}>
+        <div className="flex-1 flex flex-col min-h-0 space-y-3">
           
           {/* Logo Brand & Collapse Toggle */}
-          <div className={`flex items-center ${isSidebarCollapsed ? "justify-center flex-col gap-2" : "justify-between"} pb-2 border-b border-slate-800/80`}>
+          <div className={`flex items-center ${isSidebarCollapsed ? "justify-center flex-col gap-2" : "justify-between"} pb-2 border-b border-slate-800/80 shrink-0`}>
             <div className="flex items-center gap-2.5">
               <img src="/logo.png" alt="SecureExam Pro Logo" className="h-8 w-8 object-contain" />
               {!isSidebarCollapsed && (
@@ -1959,148 +2137,224 @@ const AdminDashboard = () => {
             </button>
           </div>
 
-          {/* Nav Tabs */}
-          <div className="space-y-1.5">
-            <button
-              onClick={() => setActiveTab("dashboard")}
-              title="Dashboard"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "dashboard"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Shield className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Dashboard</span>}
-            </button>
+          {/* Nav Tabs — Split cleanly into Question Paper Making & Analysis & Monitor */}
+          <div className="space-y-2.5 overflow-y-auto no-scrollbar flex-1">
+            {/* Overview */}
+            <div className="space-y-0.5">
+              <button
+                onClick={() => setActiveTab("dashboard")}
+                title="Dashboard"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "dashboard"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Shield className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Dashboard</span>}
+              </button>
+            </div>
 
-            <button
-              onClick={() => setActiveTab("exams")}
-              title="Assessments"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "exams"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Grid className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Assessments</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("monitoring")}
-              title="Live Monitoring"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "monitoring"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Activity className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Live Monitoring</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("coding_eval")}
-              title="Paper Code Evaluator"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "coding_eval"
-                  ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Code2 className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Paper Code Evaluator</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("set_allocation")}
-              title="Lobby Set Allocation Desk"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "set_allocation"
-                  ? "bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+            {/* SECTION 1: QUESTION PAPER MAKING */}
+            <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
               {!isSidebarCollapsed && (
-                <div className="flex items-center justify-between w-full">
-                  <span>Lobby Set Allocation</span>
-                  <Badge className="bg-amber-500/20 text-amber-300 text-[9px] px-1.5 py-0 border border-amber-400/30 font-extrabold">
-                    LIVE
-                  </Badge>
+                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-emerald-400/90">
+                  1. Question Paper Making
                 </div>
               )}
-            </button>
 
-            <button
-              onClick={() => setActiveTab("questions")}
-              title="Question Banks"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "questions"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <FileText className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Question Banks</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("analysis")}
-              title="Exam Analysis"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "analysis"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <BarChart3 className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Exam Analysis</span>}
-            </button>
-            
-            <button
-              onClick={() => setActiveTab("settings")}
-              title="Proctor Configurations"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "settings"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Settings className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Proctor Configs</span>}
-            </button>
-
-            <button
-              onClick={() => setActiveTab("profile")}
-              title="Admin Profile"
-              className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-bold transition-all text-left ${
-                activeTab === "profile"
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                  : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Users className="h-4 w-4 shrink-0" />
-              {!isSidebarCollapsed && <span>Admin Profile</span>}
-            </button>
-
-            {isSystemAdmin && (
               <button
-                onClick={() => navigate("/system-admin")}
-                title="SSMS 3.0 System Admin Panel"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-3" : "gap-3 px-4 py-2.5"} rounded-xl text-xs font-extrabold transition-all text-left bg-cyan-950/80 text-cyan-400 border border-cyan-800/60 hover:bg-cyan-900 hover:text-white shadow-md shadow-cyan-950/50 mt-2`}
+                onClick={() => setActiveTab("exams")}
+                title="Assessments (Standard Online)"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "exams"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
               >
-                <Cpu className="h-4 w-4 shrink-0 text-cyan-400" />
-                {!isSidebarCollapsed && <span>Traffic & System Admin</span>}
+                <Grid className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Assessments</span>}
               </button>
-            )}
+
+              <button
+                onClick={() => setActiveTab("questions")}
+                title="Question Banks"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "questions"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <FileText className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Question Banks</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("paper_code")}
+                title="Paper Code (Panel Share)"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "paper_code"
+                    ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-purple-400" />
+                {!isSidebarCollapsed && <span>Paper Code</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("set_allocation")}
+                title="Lobby Set Allocation Desk"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "set_allocation"
+                    ? "bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+                {!isSidebarCollapsed && (
+                  <div className="flex items-center justify-between w-full">
+                    <span>Lobby Set Allocation</span>
+                    <Badge className="bg-amber-500/20 text-amber-300 text-[9px] px-1.5 py-0 border border-amber-400/30 font-extrabold">
+                      LIVE
+                    </Badge>
+                  </div>
+                )}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("interviews")}
+                title="AI Voice Interviews"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "interviews"
+                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
+                {!isSidebarCollapsed && <span>AI Voice Interviews</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("coding_bank")}
+                title="Coding Question Bank"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "coding_bank"
+                    ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Code2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                {!isSidebarCollapsed && <span>Coding Question Bank</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("settings")}
+                title="Proctor Configurations"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "settings"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Settings className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Proctor Configs</span>}
+              </button>
+            </div>
+
+            {/* SECTION 2: ANALYSIS & MONITOR */}
+            <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
+              {!isSidebarCollapsed && (
+                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-indigo-400/90">
+                  2. Analysis &amp; Monitor
+                </div>
+              )}
+
+              <button
+                onClick={() => setActiveTab("monitoring")}
+                title="Live Monitoring"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "monitoring"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Activity className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Live Monitoring</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("analysis")}
+                title="Exam Analysis"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "analysis"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <BarChart3 className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Exam Analysis</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("coding_reports")}
+                title="Coding Reports & Analytics"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "coding_reports"
+                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <BarChart3 className="h-4 w-4 shrink-0 text-indigo-400" />
+                {!isSidebarCollapsed && <span>Coding Reports &amp; Analytics</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("interview_analytics")}
+                title="AI Interview Reports"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "interview_analytics"
+                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
+                {!isSidebarCollapsed && <span>AI Interview Reports</span>}
+              </button>
+            </div>
+
+            {/* System & Account */}
+            <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
+              <button
+                onClick={() => setActiveTab("profile")}
+                title="Admin Profile"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "profile"
+                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Admin Profile</span>}
+              </button>
+
+              {isSystemAdmin && (
+                <button
+                  onClick={() => navigate("/system-admin")}
+                  title="SSMS 3.0 System Admin Panel"
+                  className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-extrabold transition-all text-left bg-cyan-950/80 text-cyan-400 border border-cyan-800/60 hover:bg-cyan-900 hover:text-white shadow-md shadow-cyan-950/50 mt-1`}
+                >
+                  <Cpu className="h-4 w-4 shrink-0 text-cyan-400" />
+                  {!isSidebarCollapsed && <span>Traffic &amp; System Admin</span>}
+                </button>
+              )}
+            </div>
           </div>
 
         </div>
 
         {/* Footer profile status & Logout */}
-        <div className="space-y-4 pt-4 border-t border-slate-800">
+        <div className="space-y-2.5 pt-3 border-t border-slate-800 shrink-0">
           <div className={`flex items-center ${isSidebarCollapsed ? "justify-center" : "gap-3 text-left"}`}>
             <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center font-bold text-white text-xs uppercase shrink-0">
               {(profileUsername || "A").charAt(0)}
@@ -2139,25 +2393,39 @@ const AdminDashboard = () => {
       {/* ======================================= */}
       <main className="flex-grow flex flex-col h-full min-w-0">
         
-        {/* Top Header */}
-        <header className="bg-white border-b border-slate-200 h-16 flex items-center justify-between px-8 flex-shrink-0">
+        {/* Slim Top Header */}
+        <header className="bg-white border-b border-slate-200 h-12 flex items-center justify-between px-5 flex-shrink-0">
           <div className="flex items-center gap-2">
-            <h1 className="text-base font-bold text-slate-900 uppercase tracking-wider">
+            <h1 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
               {activeTab === "dashboard"
                 ? "Assessment Metrics & Analytics"
-                : activeTab === "exams" 
-                  ? "Assessment Management Dashboard" 
-                  : activeTab === "monitoring" 
-                    ? "Student Telemetry & Proctor Monitor" 
-                    : activeTab === "coding_eval"
-                      ? "Paper Code Assessment Evaluator"
-                      : activeTab === "questions"
-                        ? "Question Bank Manager"
-                        : activeTab === "analysis"
-                          ? "Exam Performance Analysis"
-                          : activeTab === "profile"
-                            ? "Admin Profile & Accounts"
-                            : "Platform Proctoring Controls"}
+                : activeTab === "exams"
+                  ? "Standard Assessments Dashboard"
+                  : activeTab === "paper_code"
+                    ? "Paper Code Question Papers"
+                    : activeTab === "monitoring"
+                    ? "Student Telemetry & Proctor Monitor"
+                    : activeTab === "set_allocation"
+                        ? "Lobby Set Allocation Desk"
+                        : activeTab === "coding_bank"
+                          ? "Corporate Coding Question Bank"
+                          : activeTab === "interviews"
+                            ? "Saru AI Voice Interview Management"
+                            : activeTab === "interview_analytics"
+                              ? "Saru AI Interview Reports & Analytics"
+                              : activeTab === "coding_reports"
+                            ? "Corporate Coding Examination Reports"
+                            : activeTab === "questions"
+                          ? "Question Bank Manager"
+                          : activeTab === "analysis"
+                            ? "Exam Performance Analysis"
+                            : activeTab === "traffic"
+                              ? "Traffic Control & Cluster Maintenance"
+                              : activeTab === "users_mgmt"
+                                ? "Examiners & Student Directory"
+                                : activeTab === "profile"
+                                  ? "Admin Profile & Accounts"
+                                  : "Platform Proctoring Controls"}
             </h1>
             <Badge className={`text-[10px] py-0 px-2 rounded font-bold ml-2 ${
               isSystemAdmin
@@ -2179,519 +2447,730 @@ const AdminDashboard = () => {
           </Button>
         </header>
 
-        {/* Workspace Body */}
-        <div className="p-8 flex-grow overflow-y-auto space-y-8">
+        {/* Compact Workspace Body */}
+        <div className="p-4 md:p-5 flex-grow overflow-y-auto space-y-4">
           
           {activeTab === "dashboard" ? (
-            <div className="space-y-8 text-left">
-              {/* ✨ HERO WELCOME BANNER */}
-              <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-950 to-purple-950 p-8 text-white shadow-2xl border border-slate-800/80">
-                <div className="absolute top-0 right-0 -mt-12 -mr-12 w-96 h-96 rounded-full bg-purple-600/15 blur-3xl pointer-events-none" />
-                <div className="absolute bottom-0 left-1/4 -mb-12 w-72 h-72 rounded-full bg-blue-600/15 blur-3xl pointer-events-none" />
-
-                <div className="relative z-10 space-y-6">
-                  {/* Title & Description Header */}
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                    <div className="space-y-2 max-w-3xl">
-                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-500/20 border border-purple-400/30 text-purple-300 text-[11px] font-extrabold uppercase tracking-wider shadow-inner">
-                        <Sparkles className="h-3.5 w-3.5 text-purple-400 animate-pulse" /> Control Center Overview
-                      </div>
-                      <h2 className="text-2xl lg:text-3xl font-black tracking-tight text-white leading-tight">
-                        Secure Exam Pro Analytics & Management Hub
+            <div className="space-y-3.5 text-left">
+              {/* Compact Corporate Executive Command Bar */}
+              <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="h-9 w-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                    <BarChart3 className="h-4 w-4 text-blue-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-sm font-extrabold tracking-tight text-slate-900">
+                        Enterprise Assessment Operations
                       </h2>
-                      <p className="text-slate-300 text-xs leading-relaxed font-normal max-w-2xl">
-                        Monitor live student candidate telemetry, manage Paper Code Set-Wise question paper distributions, run multi-language code execution, and review automated performance reports.
-                      </p>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Telemetry Active
+                      </span>
                     </div>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      Assessments, Set A–D Paper Codes, Coding Drives, Saru AI Interviews &amp; Live Proctoring
+                    </p>
+                  </div>
+                </div>
 
-                    <div className="flex items-center gap-2 shrink-0 self-start lg:self-center">
-                      <div className="px-3.5 py-2 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center gap-2 text-xs font-mono text-cyan-300 shadow-inner">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                        <span className="font-bold">Telemetry: Active</span>
-                      </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Button
+                    size="sm"
+                    disabled={refreshingTab === "dashboard"}
+                    onClick={() => handleRefreshComponent("dashboard")}
+                    variant="outline"
+                    className="h-8 px-3 text-xs font-bold border-slate-200 text-slate-700 hover:bg-slate-50 rounded-lg gap-1.5"
+                  >
+                    <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "dashboard" ? "animate-spin" : ""}`} /> Refresh
+                  </Button>
+
+                  <CreateExamDialog onExamCreated={fetchExams} mode="standard" buttonLabel="New Assessment" />
+
+                  <CreateExamDialog onExamCreated={fetchExams} mode="paper_code" buttonLabel="New Paper Code" />
+
+                  <Button
+                    size="sm"
+                    onClick={() => setActiveTab("monitoring")}
+                    className="h-8 px-3 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg gap-1.5"
+                  >
+                    <Activity className="h-3.5 w-3.5 text-emerald-400" /> Live Monitor
+                  </Button>
+                </div>
+              </div>
+
+              {/* Compact 6-Card Cross-Platform KPI Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {/* KPI 1: Standard Assessments */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("exams")}
+                  className="bg-white border border-slate-200 hover:border-blue-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Assessments</span>
+                    <FileText className="h-3.5 w-3.5 text-blue-600" />
+                  </div>
+                  {loading ? (
+                    <Skeleton className="h-7 w-16 bg-slate-100 rounded mt-1" />
+                  ) : (
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="text-2xl font-black text-slate-900 leading-none">{standardExamsList.length}</span>
+                      <span className="text-[10px] font-semibold text-slate-500">{totalQuestionsPool} Qs</span>
+                    </div>
+                  )}
+                </button>
+
+                {/* KPI 2: Paper Code Drives */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("paper_code")}
+                  className="bg-white border border-slate-200 hover:border-purple-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Paper Codes</span>
+                    <Layers className="h-3.5 w-3.5 text-purple-600" />
+                  </div>
+                  {loading ? (
+                    <Skeleton className="h-7 w-16 bg-slate-100 rounded mt-1" />
+                  ) : (
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="text-2xl font-black text-purple-700 leading-none">{paperCodeExamsList.length}</span>
+                      <span className="text-[10px] font-semibold text-purple-700 bg-purple-50 px-1.5 py-0.5 rounded border border-purple-100">
+                        Set A–D
+                      </span>
+                    </div>
+                  )}
+                </button>
+
+                {/* KPI 3: Corporate Coding Platform */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("coding_bank")}
+                  className="bg-white border border-slate-200 hover:border-emerald-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Coding Platform</span>
+                    <Code2 className="h-3.5 w-3.5 text-emerald-600" />
+                  </div>
+                  {loadingModuleStats && moduleStats.codingTotalExams === 0 ? (
+                    <Skeleton className="h-7 w-16 bg-slate-100 rounded mt-1" />
+                  ) : (
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="text-2xl font-black text-slate-900 leading-none">{moduleStats.codingTotalExams}</span>
+                      <span className="text-[10px] font-semibold text-emerald-700">
+                        {moduleStats.codingBankCount} Bank Qs
+                      </span>
+                    </div>
+                  )}
+                </button>
+
+                {/* KPI 4: Saru AI Voice Interviews */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("interviews")}
+                  className="bg-white border border-slate-200 hover:border-indigo-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Saru AI Drives</span>
+                    <Mic className="h-3.5 w-3.5 text-indigo-600" />
+                  </div>
+                  {loadingModuleStats && moduleStats.interviewTotalTemplates === 0 ? (
+                    <Skeleton className="h-7 w-16 bg-slate-100 rounded mt-1" />
+                  ) : (
+                    <div className="mt-1 flex items-baseline justify-between gap-1">
+                      <span className="text-2xl font-black text-indigo-700 leading-none">{moduleStats.interviewTotalTemplates}</span>
+                      <span className="text-[10px] font-semibold text-indigo-700">
+                        {moduleStats.interviewBankCount} Prompts
+                      </span>
+                    </div>
+                  )}
+                </button>
+
+                {/* KPI 5: Live Active Candidates across all engines */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("monitoring")}
+                  className="bg-white border border-slate-200 hover:border-emerald-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Live Candidates</span>
+                    <Activity className="h-3.5 w-3.5 text-emerald-600" />
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-1">
+                    <span className="text-2xl font-black text-emerald-600 leading-none">
+                      {Object.keys(activeCandidates).length + moduleStats.codingAttempting + moduleStats.interviewActiveNow}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" /> Live
+                    </span>
+                  </div>
+                </button>
+
+                {/* KPI 6: Registered Users & Integrity / Roster */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(isSystemAdmin ? "users_mgmt" : "settings")}
+                  className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
+                      {isSystemAdmin ? "Candidate Roster" : "Integrity Score"}
+                    </span>
+                    <Users className="h-3.5 w-3.5 text-amber-600" />
+                  </div>
+                  <div className="mt-1 flex items-baseline justify-between gap-1">
+                    <span className="text-2xl font-black text-slate-900 leading-none">
+                      {isSystemAdmin ? moduleStats.totalStudents : "98.6%"}
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {isSystemAdmin ? `${examinersList.length} Examiners` : "Proctor OK"}
+                    </span>
+                  </div>
+                </button>
+              </div>
+
+              {/* Compact 4-Pillar Platform Feature Overview Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {/* Feature 1: Corporate Coding Analytics */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Code2 className="h-3.5 w-3.5 text-emerald-600" /> Java Coding Sandbox
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      {moduleStats.codingActiveExams} Active
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-50 rounded-lg p-2 border border-slate-100">
+                    <div>
+                      <div className="text-xs font-black text-slate-900">{moduleStats.codingTotalCandidates}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Attempts</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-blue-700">{moduleStats.codingSubmissions}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Submits</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-amber-600">{moduleStats.codingViolations}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Flags</div>
                     </div>
                   </div>
-
-                  {/* Actions Bar */}
-                  <div className="pt-4 border-t border-slate-800/80 flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <Button
-                      disabled={refreshingTab === "dashboard"}
-                      onClick={() => handleRefreshComponent("dashboard")}
+                      size="sm"
                       variant="outline"
-                      className="bg-white/10 hover:bg-white/20 border-white/20 text-white font-bold text-xs h-10 px-4 rounded-xl gap-2 transition-all shadow-sm"
+                      onClick={() => setActiveTab("coding_bank")}
+                      className="flex-1 h-7 text-[11px] font-bold border-slate-200"
                     >
-                      <RotateCcw className={`h-4 w-4 text-blue-300 ${refreshingTab === "dashboard" ? "animate-spin" : ""}`} /> Refresh Metrics
+                      Question Bank
                     </Button>
-
-                    <CreateExamDialog onExamCreated={fetchExams} />
-
                     <Button
-                      onClick={() => setActiveTab("coding_eval")}
-                      className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-xs h-10 px-5 rounded-xl shadow-lg shadow-purple-600/30 gap-2 transition-all"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("coding_reports")}
+                      className="flex-1 h-7 text-[11px] font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50"
                     >
-                      <Code2 className="h-4 w-4" /> Paper Code Evaluator
+                      Reports
                     </Button>
+                  </div>
+                </div>
 
-                    {isSystemAdmin && (
-                      <Button
-                        onClick={() => navigate("/system-admin")}
-                        variant="outline"
-                        className="bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/30 text-cyan-200 font-bold text-xs h-10 px-4 rounded-xl gap-2 transition-all"
+                {/* Feature 2: Saru AI Voice Interviews */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Mic className="h-3.5 w-3.5 text-indigo-600" /> Saru AI Interviews
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      {moduleStats.interviewActiveTemplates} Enabled
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-50 rounded-lg p-2 border border-slate-100">
+                    <div>
+                      <div className="text-xs font-black text-slate-900">{moduleStats.interviewCompleted}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Completed</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-indigo-700">{moduleStats.interviewAvgScore}%</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Avg Score</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-emerald-600">{moduleStats.interviewPassRate}%</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Pass Rate</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("interviews")}
+                      className="flex-1 h-7 text-[11px] font-bold border-slate-200"
+                    >
+                      Templates
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("interview_analytics")}
+                      className="flex-1 h-7 text-[11px] font-bold border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                    >
+                      Reports
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Feature 3: Paper Code & Pre-Exam Lobby */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-purple-600" /> Paper Code &amp; Lobby
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                      Set A / B / C / D
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-50 rounded-lg p-2 border border-slate-100">
+                    <div>
+                      <div className="text-xs font-black text-slate-900">{paperCodeExamsList.length}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Drives</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-purple-700">
+                        {paperCodeExamsList.reduce((acc, e) => acc + (e.questionSets?.length || 4), 0)}
+                      </div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Sets</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-emerald-600">{Object.keys(activeCandidates).length}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Lobby/Live</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("paper_code")}
+                      className="flex-1 h-7 text-[11px] font-bold border-slate-200"
+                    >
+                      Paper Codes
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("set_allocation")}
+                      className="flex-1 h-7 text-[11px] font-bold border-purple-200 text-purple-700 hover:bg-purple-50"
+                    >
+                      Lobby Sets
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Feature 4: Question Banks & Exam Analysis */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Grid className="h-3.5 w-3.5 text-blue-600" /> Banks &amp; Analysis
+                    </span>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                      {sumAggregateMarks} Marks
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5 text-center bg-slate-50 rounded-lg p-2 border border-slate-100">
+                    <div>
+                      <div className="text-xs font-black text-slate-900">{totalQuestionsPool}</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Std Qs</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-blue-700">{averageDuration}m</div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Avg Time</div>
+                    </div>
+                    <div>
+                      <div className="text-xs font-black text-emerald-600">
+                        {standardExamsList.filter((e) => e.isResultReleased).length}
+                      </div>
+                      <div className="text-[9px] font-semibold text-slate-500 uppercase">Released</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("questions")}
+                      className="flex-1 h-7 text-[11px] font-bold border-slate-200"
+                    >
+                      Q-Banks
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("analysis")}
+                      className="flex-1 h-7 text-[11px] font-bold border-blue-200 text-blue-700 hover:bg-blue-50"
+                    >
+                      Analysis
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2-Column Multi-Module Drives & Telemetry Workspace */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+                {/* Left Column (2 cols): Switchable Multi-Engine Drives Registry */}
+                <div className="bg-white border border-slate-200 rounded-xl shadow-xs lg:col-span-2 overflow-hidden">
+                  <div className="flex flex-wrap justify-between items-center gap-2 px-4 py-3 border-b border-slate-100">
+                    <div className="flex items-center gap-1.5 bg-slate-100 p-0.5 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setDashboardDriveTab("exams")}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                          dashboardDriveTab === "exams"
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
                       >
-                        <Cpu className="h-4 w-4 text-cyan-400" /> Cluster Traffic
-                      </Button>
-                    )}
+                        Standard &amp; Paper ({exams.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDashboardDriveTab("coding")}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                          dashboardDriveTab === "coding"
+                            ? "bg-white text-emerald-700 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        Coding Platform ({moduleStats.codingExams.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDashboardDriveTab("interviews")}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                          dashboardDriveTab === "interviews"
+                            ? "bg-white text-indigo-700 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        Saru AI Interviews ({moduleStats.interviewTemplates.length})
+                      </button>
+                    </div>
 
                     <Button
-                      onClick={() => setActiveTab("monitoring")}
+                      size="sm"
+                      onClick={() =>
+                        setActiveTab(
+                          dashboardDriveTab === "coding"
+                            ? "coding_bank"
+                            : dashboardDriveTab === "interviews"
+                              ? "interviews"
+                              : "exams"
+                        )
+                      }
                       variant="outline"
-                      className="bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/30 text-emerald-200 font-bold text-xs h-10 px-4 rounded-xl gap-2 transition-all"
+                      className="text-xs font-bold border-slate-200 h-7 px-2.5 rounded-lg"
                     >
-                      <Activity className="h-4 w-4 text-emerald-400" /> Live Monitor
-                    </Button>
-                  </div>
-                </div>
-              </div>
-
-              {/* SSMS 3.0 Traffic Control Banner Card (System Admin Only) */}
-              {isSystemAdmin && (
-                <div className="bg-slate-900 border border-slate-800 text-white p-5 rounded-2xl flex flex-col md:flex-row items-center justify-between gap-4 shadow-lg hover:border-slate-700 transition-colors">
-                  <div className="flex items-center gap-3 text-left">
-                    <div className="p-3 bg-cyan-500/10 border border-cyan-500/20 rounded-xl text-cyan-400 shrink-0">
-                      <Activity className="h-6 w-6 animate-pulse" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-sm font-bold text-white">SSMS 3.0 Traffic Balancer & Cluster Maintenance</h4>
-                        <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
-                          ACTIVE FAILOVER
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Dynamic multi-node Render/AWS server failover active. Zero downtime guaranteed during high concurrent exam drives.
-                      </p>
-                    </div>
-                  </div>
-
-                  <Button
-                    onClick={() => navigate("/system-admin")}
-                    className="bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs h-9 px-4 rounded-xl shrink-0 shadow-md transition-all"
-                  >
-                    Manage System Cluster
-                  </Button>
-                </div>
-              )}
-
-              {/* 📊 DYNAMIC METRICS OVERVIEW CARDS */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                {/* Metric 1: Total Assessments */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition-all relative overflow-hidden group">
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-indigo-600" />
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-extrabold text-slate-400 tracking-wider">Assessments Built</span>
-                    <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <FileText className="h-4 w-4" />
-                    </div>
-                  </div>
-                  {loading ? (
-                    <div className="space-y-2 py-1">
-                      <Skeleton className="h-8 w-20 bg-blue-100/80 rounded-md animate-pulse" />
-                      <div className="flex gap-1 mt-2">
-                        <Skeleton className="h-4 w-12 bg-blue-50/80 rounded" />
-                        <Skeleton className="h-4 w-12 bg-emerald-50/80 rounded" />
-                        <Skeleton className="h-4 w-12 bg-purple-50/80 rounded" />
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <h3 className="text-3xl font-black text-slate-900 tracking-tight">{exams.length}</h3>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 mt-2 font-bold">
-                        <span className="bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded border border-blue-100">{exams.filter(e => e.assessmentType === "standard" || !e.assessmentType).length} Standard</span>
-                        <span className="bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded border border-emerald-100">{exams.filter(e => e.assessmentType === "online_coding").length} Coding</span>
-                        <span className="bg-purple-50 text-purple-700 px-1.5 py-0.5 rounded border border-purple-100">{exams.filter(e => e.assessmentType === "paper_code" || e.assessmentType === "coding_hybrid").length} Paper</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Metric 2: Paper Code & Coding Drives */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition-all relative overflow-hidden group">
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-purple-500 to-pink-600" />
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-extrabold text-purple-700 tracking-wider">Paper Code & Coding</span>
-                    <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <Code2 className="h-4 w-4" />
-                    </div>
-                  </div>
-                  {loading ? (
-                    <div className="space-y-2 py-1">
-                      <Skeleton className="h-8 w-16 bg-purple-100/80 rounded-md animate-pulse" />
-                      <Skeleton className="h-4 w-32 bg-purple-50/80 rounded mt-2" />
-                    </div>
-                  ) : (
-                    <div>
-                      <h3 className="text-3xl font-black text-purple-900 tracking-tight">
-                        {exams.filter(e => e.assessmentType === "paper_code" || e.assessmentType === "coding_hybrid" || e.assessmentType === "online_coding").length}
-                      </h3>
-                      <div className="text-[10px] text-purple-600 font-extrabold mt-2 flex items-center gap-1">
-                        <span className="bg-purple-50 border border-purple-100 px-2 py-0.5 rounded text-purple-700">Set A, B, C, D Allocation</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Metric 3: Active Test-Takers */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition-all relative overflow-hidden group">
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-400 to-teal-600" />
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-extrabold text-slate-400 tracking-wider">Live Active Candidates</span>
-                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <Activity className="h-4 w-4 animate-pulse" />
-                    </div>
-                  </div>
-                  {loading ? (
-                    <div className="space-y-2 py-1">
-                      <Skeleton className="h-8 w-16 bg-emerald-100/80 rounded-md animate-pulse" />
-                      <Skeleton className="h-4 w-24 bg-emerald-50/80 rounded mt-2" />
-                    </div>
-                  ) : (
-                    <div>
-                      <h3 className="text-3xl font-black text-emerald-600 tracking-tight">
-                        {Object.keys(activeCandidates).length}
-                      </h3>
-                      <div className="text-[10px] text-emerald-700 font-extrabold mt-2 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                        <span>Telemetry Live</span>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Metric 4: Total Questions Pool */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition-all relative overflow-hidden group">
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 to-blue-600" />
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-extrabold text-slate-400 tracking-wider">Questions Pool</span>
-                    <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <Grid className="h-4 w-4" />
-                    </div>
-                  </div>
-                  {loading ? (
-                    <div className="space-y-2 py-1">
-                      <Skeleton className="h-8 w-16 bg-indigo-100/80 rounded-md animate-pulse" />
-                      <Skeleton className="h-4 w-32 bg-indigo-50/80 rounded mt-2" />
-                    </div>
-                  ) : (
-                    <div>
-                      <h3 className="text-3xl font-black text-slate-900 tracking-tight">{totalQuestionsPool}</h3>
-                      <div className="text-[10px] text-slate-500 font-bold mt-2">
-                        Available in Question Banks
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Metric 5: Platform Integrity Score */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition-all relative overflow-hidden group">
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 to-emerald-500" />
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-extrabold text-slate-400 tracking-wider">Integrity Rating</span>
-                    <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center group-hover:scale-110 transition-transform">
-                      <Shield className="h-4 w-4" />
-                    </div>
-                  </div>
-                  {loading ? (
-                    <div className="space-y-2 py-1">
-                      <Skeleton className="h-8 w-20 bg-amber-100/80 rounded-md animate-pulse" />
-                      <Skeleton className="h-4 w-28 bg-amber-50/80 rounded mt-2" />
-                    </div>
-                  ) : (
-                    <div>
-                      <h3 className="text-3xl font-black text-slate-900 tracking-tight">98.6%</h3>
-                      <div className="text-[10px] text-emerald-600 font-bold mt-2 flex items-center gap-1">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> AI Proctor Verified
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 💻 CODING HYBRID FEATURE SPOTLIGHT CARD */}
-              <div className="p-6 rounded-2xl bg-gradient-to-r from-purple-900 via-slate-900 to-indigo-950 text-white shadow-xl border border-purple-800/60 relative overflow-hidden space-y-4">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-purple-800/60 pb-4">
-                  <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-[10px] font-bold uppercase tracking-wider border border-purple-400/30">
-                      <Code2 className="h-3 w-3 text-purple-300" /> Dedicated Feature Architecture
-                    </div>
-                    <h3 className="text-lg font-black text-white">
-                      Coding Assessment Mode (Set-Wise & Hybrid Paper / IDE Workflow)
-                    </h3>
-                  </div>
-                  <Button
-                    onClick={() => setActiveTab("coding_eval")}
-                    className="bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-xs h-9 px-4 rounded-xl shadow-md gap-1.5 self-start md:self-center shrink-0"
-                  >
-                    Launch Coding Evaluator Desk <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1">
-                  <div className="p-3.5 bg-slate-950/60 rounded-xl border border-purple-800/40 space-y-1">
-                    <div className="text-[10px] font-bold uppercase text-purple-300 flex items-center gap-1">
-                      <FileText className="h-3.5 w-3.5 text-purple-400" /> Question Sets Distribution
-                    </div>
-                    <div className="text-xs text-slate-300 font-medium">Set A, B, C, D allocated manually by admin upon candidate lobby entry.</div>
-                  </div>
-
-                  <div className="p-3.5 bg-slate-950/60 rounded-xl border border-purple-800/40 space-y-1">
-                    <div className="text-[10px] font-bold uppercase text-amber-300 flex items-center gap-1">
-                      <Unlock className="h-3.5 w-3.5 text-amber-400" /> Admin IDE Access Control
-                    </div>
-                    <div className="text-xs text-slate-300 font-medium">Unlocks candidate local IDE switching and pauses tab & focus lockouts dynamically.</div>
-                  </div>
-
-                  <div className="p-3.5 bg-slate-950/60 rounded-xl border border-purple-800/40 space-y-1">
-                    <div className="text-[10px] font-bold uppercase text-emerald-300 flex items-center gap-1">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> Dual Step-by-Step Marking
-                    </div>
-                    <div className="text-xs text-slate-300 font-medium">Independent Paper Logic Marks (50 max) + Execution Output Marks (50 max).</div>
-                  </div>
-
-                  <div className="p-3.5 bg-slate-950/60 rounded-xl border border-purple-800/40 space-y-1">
-                    <div className="text-[10px] font-bold uppercase text-blue-300 flex items-center gap-1">
-                      <Mail className="h-3.5 w-3.5 text-blue-400" /> Automated Scorecard Email
-                    </div>
-                    <div className="text-xs text-slate-300 font-medium">Dispatches official performance evaluation scorecard report upon exam completion.</div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 📋 LIVE ASSESSMENT DRIVES & SYSTEM HEALTH MATRIX */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                
-                {/* Left Column (2 cols): Active Assessment Drives List */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 lg:col-span-2">
-                  <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-                    <div>
-                      <h3 className="font-bold text-slate-900 text-sm">Active Assessment Drives Registry</h3>
-                      <p className="text-[11px] text-slate-400">Overview of configured examinations and active assessment modes.</p>
-                    </div>
-                    <Button
-                      onClick={() => setActiveTab("exams")}
-                      variant="outline"
-                      className="text-xs font-bold border-slate-200 h-8 px-3 rounded-lg"
-                    >
-                      Manage All
+                      Open Module
                     </Button>
                   </div>
 
-                  <div className="space-y-3">
-                    {loading ? (
-                      <div className="space-y-3">
-                        {[1, 2, 3].map((i) => (
-                          <div key={i} className="p-4 border border-slate-100 rounded-xl space-y-2.5 bg-slate-50/50 animate-pulse">
-                            <div className="flex items-center justify-between">
-                              <Skeleton className="h-5 w-52 bg-slate-200 rounded-md" />
-                              <Skeleton className="h-5 w-24 bg-blue-100/70 rounded-md" />
+                  <div className="divide-y divide-slate-100">
+                    {dashboardDriveTab === "exams" ? (
+                      loading ? (
+                        <div className="p-4 space-y-2.5">
+                          {[1, 2, 3, 4].map((i) => (
+                            <div key={i} className="flex items-center justify-between py-1 animate-pulse">
+                              <Skeleton className="h-4 w-56 bg-slate-100 rounded" />
+                              <Skeleton className="h-6 w-20 bg-slate-100 rounded" />
                             </div>
-                            <div className="flex items-center gap-3 pt-1">
-                              <Skeleton className="h-3.5 w-32 bg-slate-200/80 rounded" />
-                              <Skeleton className="h-3.5 w-24 bg-emerald-100/70 rounded" />
+                          ))}
+                        </div>
+                      ) : exams.length === 0 ? (
+                        <div className="text-center py-8 text-slate-400 text-xs font-semibold">
+                          No standard or paper code drives created yet.
+                        </div>
+                      ) : (
+                        exams.slice(0, 6).map((ex) => (
+                          <div
+                            key={ex._id}
+                            className="px-4 py-2.5 hover:bg-slate-50/80 transition-colors flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900 text-xs truncate">{ex.title}</span>
+                                <span className="font-mono text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200 font-bold">
+                                  {ex.examCode}
+                                </span>
+                                {ex.assessmentType === "online_coding" ? (
+                                  <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] rounded font-bold py-0 px-1.5">
+                                    Coding
+                                  </Badge>
+                                ) : isPaperCodeType(ex.assessmentType) ? (
+                                  <Badge className="bg-purple-50 text-purple-700 border-purple-200 text-[10px] rounded font-bold py-0 px-1.5">
+                                    Paper Code
+                                  </Badge>
+                                ) : (
+                                  <Badge className="bg-blue-50 text-blue-700 border-blue-100 text-[10px] rounded font-bold py-0 px-1.5">
+                                    Standard
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3 text-slate-500 text-[11px]">
+                                <span>{ex.duration || 60} mins</span>
+                                <span>•</span>
+                                <span>{Array.isArray(ex.questions) ? ex.questions.length : (ex.questionCount || 0)} Questions</span>
+                                {isPaperCodeType(ex.assessmentType) && (
+                                  <>
+                                    <span>•</span>
+                                    <span className="text-purple-700 font-semibold">{ex.questionSets?.length || 4} Sets</span>
+                                  </>
+                                )}
+                              </div>
                             </div>
+
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setMonitorExam(ex);
+                                setActiveTab("monitoring");
+                              }}
+                              className="h-7 px-2.5 text-[11px] font-bold border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 rounded-md shrink-0"
+                            >
+                              Monitor
+                            </Button>
                           </div>
-                        ))}
-                      </div>
-                    ) : exams.length === 0 ? (
+                        ))
+                      )
+                    ) : dashboardDriveTab === "coding" ? (
+                      moduleStats.codingExams.length === 0 ? (
+                        <div className="text-center py-8 text-slate-400 text-xs font-semibold">
+                          No Corporate Coding Platform exams found. Open Coding Question Bank to create or sync.
+                        </div>
+                      ) : (
+                        moduleStats.codingExams.slice(0, 6).map((ce: any) => (
+                          <div
+                            key={ce._id}
+                            className="px-4 py-2.5 hover:bg-slate-50/80 transition-colors flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-slate-900 text-xs truncate">{ce.title}</span>
+                                <span className="font-mono text-[10px] bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded border border-emerald-200 font-bold">
+                                  {ce.examCode}
+                                </span>
+                                <Badge className="bg-slate-100 text-slate-700 border-slate-200 text-[10px] rounded font-bold py-0 px-1.5">
+                                  {ce.status || "published"}
+                                </Badge>
+                              </div>
+                              <div className="flex items-center gap-3 text-slate-500 text-[11px]">
+                                <span>{ce.durationMinutes || 60} mins</span>
+                                <span>•</span>
+                                <span>{Array.isArray(ce.questions) ? ce.questions.length : (ce.questionCount || 0)} Coding Qs</span>
+                                <span>•</span>
+                                <span>Java Sandbox</span>
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setActiveTab("coding_reports")}
+                              className="h-7 px-2.5 text-[11px] font-bold border-emerald-200 text-emerald-700 hover:bg-emerald-50 rounded-md shrink-0"
+                            >
+                              View Reports
+                            </Button>
+                          </div>
+                        ))
+                      )
+                    ) : moduleStats.interviewTemplates.length === 0 ? (
                       <div className="text-center py-8 text-slate-400 text-xs font-semibold">
-                        No assessment drives created yet. Click "Create Assessment" to build one.
+                        No Saru AI Voice Interview templates configured yet.
                       </div>
                     ) : (
-                      exams.slice(0, 5).map((ex) => (
-                        <div key={ex._id} className="p-4 border border-slate-150 rounded-xl hover:border-slate-300 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/30">
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-extrabold text-slate-900 text-sm">{ex.title}</span>
-                              <span className="font-mono text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded font-bold">{ex.examCode}</span>
-                              {ex.assessmentType === "online_coding" ? (
-                                <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px] rounded font-extrabold uppercase py-0.5 px-2">
-                                  Online Coding Platform
-                                </Badge>
-                              ) : ex.assessmentType === "paper_code" || ex.assessmentType === "coding_hybrid" ? (
-                                <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] rounded font-extrabold uppercase py-0.5 px-2">
-                                  Paper Code (Hybrid)
-                                </Badge>
-                              ) : (
-                                <Badge className="bg-blue-50 text-blue-700 border-blue-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
-                                  Standard Online
-                                </Badge>
-                              )}
+                      moduleStats.interviewTemplates.slice(0, 6).map((tpl: any) => (
+                        <div
+                          key={tpl._id}
+                          className="px-4 py-2.5 hover:bg-slate-50/80 transition-colors flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-slate-900 text-xs truncate">{tpl.title}</span>
+                              <span className="font-mono text-[10px] bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded border border-indigo-200 font-bold">
+                                {tpl.interviewCode}
+                              </span>
+                              <Badge
+                                className={`text-[10px] rounded font-bold py-0 px-1.5 ${
+                                  tpl.isEnabled
+                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                    : "bg-slate-100 text-slate-600 border-slate-200"
+                                }`}
+                              >
+                                {tpl.isEnabled ? "Enabled" : "Disabled"}
+                              </Badge>
                             </div>
-                            <div className="flex items-center gap-4 text-slate-400 text-xs font-medium">
-                              <span>Duration: {ex.duration || 60} mins</span>
+                            <div className="flex items-center gap-3 text-slate-500 text-[11px]">
+                              <span>{tpl.category}</span>
                               <span>•</span>
-                              <span>Questions: {ex.questions?.length || 0}</span>
-                              {ex.assessmentType === "coding_hybrid" && (
-                                <>
-                                  <span>•</span>
-                                  <span className="text-purple-600 font-bold">{ex.questionSets?.length || 4} Question Sets</span>
-                                </>
-                              )}
+                              <span>{tpl.totalDurationMinutes} mins</span>
+                              <span>•</span>
+                              <span>{tpl.numberOfQuestions} Spoken Qs ({tpl.totalMarks} Marks)</span>
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
-                            {ex.assessmentType === "coding_hybrid" ? (
-                              <Button
-                                size="sm"
-                                onClick={() => {
-                                  setSelectedExamCodeForCodingEval(ex.examCode);
-                                  setMonitorExam(ex);
-                                  setActiveTab("coding_eval");
-                                }}
-                                className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold h-8 px-3 rounded-lg shadow-sm"
-                              >
-                                Evaluator Desk
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                onClick={() => {
-                                  setMonitorExam(ex);
-                                  setActiveTab("monitoring");
-                                }}
-                                className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold h-8 px-3 rounded-lg shadow-sm"
-                              >
-                                Live Monitor
-                              </Button>
-                            )}
-                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setActiveTab("interview_analytics")}
+                            className="h-7 px-2.5 text-[11px] font-bold border-indigo-200 text-indigo-700 hover:bg-indigo-50 rounded-md shrink-0"
+                          >
+                            Analytics
+                          </Button>
                         </div>
                       ))
                     )}
                   </div>
                 </div>
 
-                {/* Right Column (1 col): AI Proctoring Security Diagnostics */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 flex flex-col justify-between">
-                  <div className="space-y-4">
-                    <div>
-                      <h3 className="font-bold text-slate-900 text-sm">System Security & Proctor Diagnosis</h3>
-                      <p className="text-[11px] text-slate-400 mt-0.5">Real-time proctoring enforcement controls.</p>
+                {/* Right Column (1 col): Compact Security, Proctoring & Cluster Rail */}
+                <div className="space-y-3">
+                  {/* System Security & Proctor Diagnosis */}
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                        <Shield className="h-3.5 w-3.5 text-blue-600" /> Proctoring &amp; Security
+                      </span>
+                      <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                        Enforced
+                      </span>
                     </div>
 
-                    <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-2xl space-y-3">
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-600 font-semibold flex items-center gap-1.5">
-                          <AlertTriangle className="h-4 w-4 text-amber-500" /> Focus Lockouts
-                        </span>
-                        <span className="font-extrabold text-slate-800 text-[11px]">3 Max Exits</span>
+                    <div className="divide-y divide-slate-100 text-[11px]">
+                      <div className="py-1.5 flex justify-between items-center">
+                        <span className="text-slate-600 font-medium">Focus Lockout Limit</span>
+                        <span className="font-bold text-slate-900">3 Max Exits</span>
                       </div>
-
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-600 font-semibold flex items-center gap-1.5">
-                          <Cpu className="h-4 w-4 text-purple-600" /> Head Motion Scan
-                        </span>
-                        <span className="font-extrabold text-purple-700 text-[11px]">Sub-pixel Heuristic</span>
+                      <div className="py-1.5 flex justify-between items-center">
+                        <span className="text-slate-600 font-medium">Coding Security Events</span>
+                        <span className="font-bold text-amber-600">{moduleStats.codingViolations} Logged</span>
                       </div>
-
-                      <div className="flex justify-between items-center text-xs">
-                        <span className="text-slate-600 font-semibold flex items-center gap-1.5">
-                          <Shield className="h-4 w-4 text-blue-600" /> Local IDE Bypass
-                        </span>
-                        <span className="font-extrabold text-emerald-600 text-[11px]">Admin Controlled</span>
+                      <div className="py-1.5 flex justify-between items-center">
+                        <span className="text-slate-600 font-medium">Saru AI Peak Score</span>
+                        <span className="font-bold text-indigo-700">{moduleStats.interviewHighScore}%</span>
                       </div>
                     </div>
 
-                    <div className="space-y-2 pt-1 text-xs">
-                      <div className="flex justify-between font-bold text-slate-600">
+                    <div className="space-y-1 text-[11px]">
+                      <div className="flex justify-between font-semibold text-slate-600">
                         <span>Gateway Ingress Load</span>
-                        <span className="text-blue-600 font-mono">{(Object.keys(activeCandidates).length * 4 + 12)}%</span>
+                        <span className="text-blue-600 font-mono">
+                          {Math.min(100, (Object.keys(activeCandidates).length + moduleStats.codingAttempting + moduleStats.interviewActiveNow) * 4 + 12)}%
+                        </span>
                       </div>
-                      <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-gradient-to-r from-blue-500 to-indigo-600 transition-all duration-500"
-                          style={{ width: `${Math.min(100, Object.keys(activeCandidates).length * 4 + 12)}%` }}
+                          className="h-full bg-blue-600 transition-all duration-500"
+                          style={{
+                            width: `${Math.min(100, (Object.keys(activeCandidates).length + moduleStats.codingAttempting + moduleStats.interviewActiveNow) * 4 + 12)}%`,
+                          }}
                         />
                       </div>
                     </div>
-                  </div>
 
-                  <div className="pt-4 border-t border-slate-100 space-y-2">
                     <Button
+                      size="sm"
                       onClick={() => setActiveTab("settings")}
                       variant="outline"
-                      className="w-full border-slate-200 text-xs font-bold h-9 rounded-xl shadow-sm gap-1.5"
+                      className="w-full border-slate-200 text-xs font-bold h-8 rounded-lg gap-1.5"
                     >
-                      <Settings className="h-3.5 w-3.5" /> Configure AI Proctor Controls
+                      <Settings className="h-3.5 w-3.5" /> Configure Proctor Rules
                     </Button>
                   </div>
-                </div>
 
+                  {/* Compact SSMS 3.0 Cluster Card (System Admin Only) */}
+                  {isSystemAdmin && (
+                    <div className="bg-slate-900 border border-slate-800 text-white rounded-xl p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Cpu className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                          <span className="text-xs font-bold truncate">SSMS 3.0 Cluster</span>
+                        </div>
+                        <span className="text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded shrink-0">
+                          {moduleStats.onlineServers}/{moduleStats.totalServers || 1} ONLINE
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        Multi-node traffic balancing • {moduleStats.totalStudents} Students • {examinersList.length} Examiners
+                      </p>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          onClick={() => setActiveTab("traffic")}
+                          className="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] h-7 rounded-lg"
+                        >
+                          Traffic Nodes
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setActiveTab("users_mgmt")}
+                          className="flex-1 border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] h-7 rounded-lg"
+                        >
+                          Manage Users
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           ) : activeTab === "exams" ? (
             <>
-              {/* Stats Panel Grid */}
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-                
-                {/* Stat 1 */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex items-center justify-between">
-                  <div className="space-y-1 text-left">
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Active Assessments</p>
-                    <p className="text-3xl font-black text-slate-900">{exams.length}</p>
+              {/* Slim Assessments Stats Strip */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="rounded-lg bg-blue-50 border border-blue-100 p-2 text-blue-600">
+                      <FileText className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Standard Assessments</p>
                   </div>
-                  <div className="rounded-xl bg-blue-50 border border-blue-100 p-3 text-blue-600">
-                    <FileText className="h-5 w-5" />
-                  </div>
+                  <p className="text-xl font-black text-slate-900">{standardExamsList.length}</p>
                 </div>
 
-                {/* Stat 2 */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex items-center justify-between">
-                  <div className="space-y-1 text-left">
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Total Evaluated Pool</p>
-                    <p className="text-3xl font-black text-slate-900">
-                      {totalQuestionsPool}
-                    </p>
+                <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="rounded-lg bg-blue-50 border border-blue-100 p-2 text-blue-600">
+                      <Users className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Evaluated Questions</p>
                   </div>
-                  <div className="rounded-xl bg-blue-50 border border-blue-100 p-3 text-blue-600">
-                    <Users className="h-5 w-5" />
-                  </div>
+                  <p className="text-xl font-black text-slate-900">{totalQuestionsPool}</p>
                 </div>
 
-                {/* Stat 3 */}
-                <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm flex items-center justify-between">
-                  <div className="space-y-1 text-left">
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Sum Aggregate Marks</p>
-                    <p className="text-3xl font-black text-slate-900">
-                      {sumAggregateMarks}
-                    </p>
+                <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="rounded-lg bg-blue-50 border border-blue-100 p-2 text-blue-600">
+                      <BarChart3 className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Aggregate Marks</p>
                   </div>
-                  <div className="rounded-xl bg-blue-50 border border-blue-100 p-3 text-blue-600">
-                    <BarChart3 className="h-5 w-5" />
-                  </div>
+                  <p className="text-xl font-black text-slate-900">{sumAggregateMarks}</p>
                 </div>
-
               </div>
 
               {/* Table Section */}
-              <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden p-6 space-y-4">
+              <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm overflow-hidden p-4 space-y-3">
                 
-                {/* Examiner-Wise Master Filter (For Core Admin) */}
+                {/* Compact Examiner Filter Strip */}
                 {isSystemAdmin && (
-                  <div className="bg-slate-900 border border-slate-800 text-white p-4 rounded-xl flex flex-col md:flex-row items-center justify-between gap-3 text-left shadow-md">
+                  <div className="bg-slate-900 border border-slate-800 text-white px-3.5 py-2 rounded-lg flex flex-wrap items-center justify-between gap-2 text-left">
                     <div className="flex items-center gap-2">
-                      <Users className="h-5 w-5 text-cyan-400 shrink-0" />
-                      <div>
-                        <h4 className="text-xs font-bold text-white uppercase tracking-wider">Examiner-Wise Assessment Filter</h4>
-                        <p className="text-[11px] text-slate-400">View platform-wide exams or filter strictly by Examiner Account</p>
-                      </div>
+                      <Users className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <h4 className="text-[11px] font-bold text-white uppercase tracking-wider">Examiner Filter</h4>
                     </div>
 
-                    <div className="flex items-center gap-2 w-full md:w-auto">
+                    <div className="flex items-center gap-2">
                       <select
                         value={selectedExaminerFilter}
                         onChange={(e) => setSelectedExaminerFilter(e.target.value)}
-                        className="bg-slate-950 border border-slate-700 text-cyan-300 font-bold text-xs h-10 px-3 rounded-lg focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                        className="bg-slate-950 border border-slate-700 text-cyan-300 font-bold text-xs h-8 px-2.5 rounded-md focus:outline-none"
                       >
                         <option value="ALL">🌐 All Examiners (Master View)</option>
                         {examinersList.map((ex: any) => (
@@ -2706,9 +3185,9 @@ const AdminDashboard = () => {
                           size="sm"
                           variant="ghost"
                           onClick={() => setSelectedExaminerFilter("ALL")}
-                          className="text-slate-400 hover:text-white text-xs h-9 px-3"
+                          className="text-slate-400 hover:text-white text-xs h-8 px-2"
                         >
-                          Clear Filter
+                          Clear
                         </Button>
                       )}
                     </div>
@@ -2740,7 +3219,7 @@ const AdminDashboard = () => {
                     >
                       <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "exams" ? "animate-spin" : ""}`} /> Refresh List
                     </Button>
-                    <CreateExamDialog onExamCreated={fetchExams} />
+                    <CreateExamDialog onExamCreated={fetchExams} mode="standard" buttonLabel="Create Assessment" />
                   </div>
                 </div>
 
@@ -2759,9 +3238,9 @@ const AdminDashboard = () => {
                       </div>
                     ))}
                   </div>
-                ) : filteredExams.length === 0 ? (
+                ) : filteredStandardExams.length === 0 ? (
                   <div className="text-center py-12 text-slate-400 text-sm">
-                    No active assessments match your filter query.
+                    No standard assessments match your filter query.
                   </div>
                 ) : (
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -2777,7 +3256,7 @@ const AdminDashboard = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredExams.map((exam) => (
+                        {filteredStandardExams.map((exam) => (
                           <tr key={exam._id} className="hover:bg-slate-50/50 transition-colors">
                             <td className="px-5 py-4 text-left">
                               <div className="font-bold text-slate-900">{exam.title}</div>
@@ -2793,8 +3272,8 @@ const AdminDashboard = () => {
                             </td>
                             <td className="px-5 py-4 font-mono font-bold text-slate-400 text-left uppercase">{exam.examCode}</td>
                             <td className="px-5 py-4 text-slate-500 text-left">{exam.duration} mins</td>
-                            <td className="px-5 py-4 text-center font-bold text-slate-500">{exam.questions?.length || 0}</td>
-                            <td className="px-5 py-4 text-center font-black text-slate-900">{calculateTotalMarks(exam.questions)}</td>
+                            <td className="px-5 py-4 text-center font-bold text-slate-500">{Array.isArray(exam.questions) ? exam.questions.length : (exam.questionCount || 0)}</td>
+                            <td className="px-5 py-4 text-center font-black text-slate-900">{Array.isArray(exam.questions) ? calculateTotalMarks(exam.questions) : (exam.totalMarks || 0)}</td>
                             <td className="px-5 py-4 text-right">
                               <div className="inline-flex gap-1.5 justify-end">
                                 <Button
@@ -2865,6 +3344,216 @@ const AdminDashboard = () => {
                   </div>
                 )}
 
+              </div>
+            </>
+          ) : activeTab === "paper_code" ? (
+            <>
+              {/* Slim Paper Code Stats Strip */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="rounded-lg bg-purple-50 border border-purple-100 p-2 text-purple-600">
+                      <FileSpreadsheet className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Paper Code Drives</p>
+                  </div>
+                  <p className="text-xl font-black text-slate-900">{paperCodeExamsList.length}</p>
+                </div>
+
+                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="rounded-lg bg-purple-50 border border-purple-100 p-2 text-purple-600">
+                      <Layers className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Question Sets</p>
+                  </div>
+                  <p className="text-xl font-black text-slate-900">
+                    {paperCodeExamsList.reduce((sum, e) => sum + (Array.isArray(e.questionSets) ? e.questionSets.length : 4), 0)}
+                  </p>
+                </div>
+
+                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
+                  <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Quick Nav</p>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("set_allocation")}
+                      className="h-7 px-2 text-[11px] font-bold border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                    >
+                      Lobby Sets
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setActiveTab("monitoring")}
+                      className="h-7 px-2 text-[11px] font-bold border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100"
+                    >
+                      Monitor
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Paper Code Table Section */}
+              <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm overflow-hidden p-4 space-y-3">
+                {isSystemAdmin && (
+                  <div className="bg-slate-900 border border-slate-800 text-white px-3.5 py-2 rounded-lg flex flex-wrap items-center justify-between gap-2 text-left">
+                    <div className="flex items-center gap-2">
+                      <Users className="h-4 w-4 text-cyan-400 shrink-0" />
+                      <h4 className="text-[11px] font-bold text-white uppercase tracking-wider">Examiner Filter</h4>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={selectedExaminerFilter}
+                        onChange={(e) => setSelectedExaminerFilter(e.target.value)}
+                        className="bg-slate-950 border border-slate-700 text-cyan-300 font-bold text-xs h-8 px-2.5 rounded-md focus:outline-none"
+                      >
+                        <option value="ALL">🌐 All Examiners (Master View)</option>
+                        {examinersList.map((ex: any) => (
+                          <option key={ex._id || ex.id} value={ex.email}>
+                            👤 {ex.name} ({ex.email})
+                          </option>
+                        ))}
+                      </select>
+
+                      {selectedExaminerFilter !== "ALL" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setSelectedExaminerFilter("ALL")}
+                          className="text-slate-400 hover:text-white text-xs h-8 px-2"
+                        >
+                          Clear
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
+                  <div className="relative w-full max-w-sm">
+                    <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                    <Input
+                      placeholder="Filter paper codes by title, code, or examiner..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="pl-9 bg-slate-50/50 border-slate-200 text-xs h-10 w-full"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={refreshingTab === "paper_code"}
+                      onClick={() => handleRefreshComponent("paper_code")}
+                      className="h-10 text-xs font-bold border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center gap-1.5 shadow-sm"
+                    >
+                      <RotateCcw className={`h-3.5 w-3.5 text-purple-600 ${refreshingTab === "paper_code" ? "animate-spin" : ""}`} /> Refresh List
+                    </Button>
+                    <CreateExamDialog onExamCreated={fetchExams} mode="paper_code" buttonLabel="Create Paper Code" />
+                  </div>
+                </div>
+
+                {loading ? (
+                  <TableSkeleton rows={4} cols={5} />
+                ) : filteredPaperCodeExams.length === 0 ? (
+                  <div className="text-center py-14 space-y-3 bg-purple-50/30 rounded-2xl border border-dashed border-purple-200">
+                    <FileSpreadsheet className="h-9 w-9 text-purple-400 mx-auto" />
+                    <div className="text-sm font-bold text-slate-700">No Paper Code Question Papers found</div>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      Create a dedicated Set A / B / C / D question paper to share securely inside the candidate panel and manage sets via Lobby Set Allocation.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                    <table className="w-full text-slate-700 text-xs">
+                      <thead>
+                        <tr className="bg-purple-50/60 border-b border-slate-200 text-slate-500 uppercase font-bold text-[10px] tracking-wider text-left">
+                          <th className="px-5 py-3.5">Paper Code Title</th>
+                          <th className="px-5 py-3.5">Exam Code</th>
+                          <th className="px-5 py-3.5 text-center">Question Sets</th>
+                          <th className="px-5 py-3.5 text-center">Window / Control</th>
+                          <th className="px-5 py-3.5 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredPaperCodeExams.map((exam) => (
+                          <tr key={exam._id} className="hover:bg-purple-50/20 transition-colors">
+                            <td className="px-5 py-4 text-left">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-slate-900">{exam.title}</span>
+                                <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] font-bold">
+                                  Panel Share
+                                </Badge>
+                              </div>
+                              {exam.createdBy && (
+                                <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 text-slate-600 text-[10px] px-1.5 py-0.5 rounded font-mono font-semibold mt-1">
+                                  <span>Examiner:</span>
+                                  <span className="text-slate-900 font-bold">{exam.createdBy}</span>
+                                </div>
+                              )}
+                              <div className="text-[10px] text-slate-400 font-semibold mt-1">
+                                Start: {exam.startTime ? new Date(exam.startTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"} | End: {exam.endTime ? new Date(exam.endTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
+                              </div>
+                            </td>
+                            <td className="px-5 py-4 font-mono font-bold text-purple-700 text-left uppercase">{exam.examCode}</td>
+                            <td className="px-5 py-4 text-center">
+                              <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-bold text-[11px]">
+                                {Array.isArray(exam.questionSets) && exam.questionSets.length > 0 ? exam.questionSets.length : 4} Sets
+                              </span>
+                            </td>
+                            <td className="px-5 py-4 text-center font-semibold text-slate-500">
+                              {Number(exam.duration) > 0 ? `${exam.duration} mins` : "Untimed (Examiner Close)"}
+                            </td>
+                            <td className="px-5 py-4 text-right">
+                              <div className="inline-flex flex-wrap gap-1.5 justify-end">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  title="Inspect Paper Sets"
+                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-blue-600 font-semibold"
+                                  onClick={() => handleOpenQuestions(exam)}
+                                >
+                                  <FileText className="h-3.5 w-3.5" /> Sets
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  title="Edit Details"
+                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-amber-600 font-semibold"
+                                  onClick={() => handleOpenEdit(exam)}
+                                >
+                                  <Edit2 className="h-3.5 w-3.5" /> Edit
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  title="Clone Paper Code"
+                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-purple-600 font-semibold"
+                                  onClick={() => handleOpenClone(exam)}
+                                >
+                                  <Copy className="h-3.5 w-3.5" /> Clone
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  title="Delete Paper Code"
+                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-red-50 hover:text-red-700 text-red-600 font-semibold"
+                                  onClick={() => handleDeleteExam(exam)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" /> Delete
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </>
           ) : activeTab === "monitoring" ? (
@@ -2954,7 +3643,17 @@ const AdminDashboard = () => {
                       >
                         <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "monitoring" ? "animate-spin" : ""}`} /> Refresh Telemetry
                       </Button>
-                      {results.length > 0 && (
+                      {isPaperCodeType(monitorExam?.assessmentType) && results.length > 0 && (
+                        <Button
+                          size="sm"
+                          disabled={actionLoadingMap["closeAllPapers"]}
+                          className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold h-9 px-3 rounded-xl shadow-sm gap-1"
+                          onClick={handleCloseAllCodingPapers}
+                        >
+                          <Lock className="h-3.5 w-3.5" /> Close All Papers
+                        </Button>
+                      )}
+                      {results.length > 0 && !isPaperCodeType(monitorExam?.assessmentType) && (
                         <Button
                           onClick={() => handleExportResults(monitorExam.examCode)}
                           className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 h-9 text-xs font-semibold rounded-xl px-4 shadow-sm"
@@ -2967,10 +3666,7 @@ const AdminDashboard = () => {
 
                   <div className="pt-2">
                     {loadingResults ? (
-                      <div className="text-center py-12 text-slate-400 text-xs">
-                        <span className="w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin inline-block mr-2 align-middle" />
-                        Fetching telemetry data...
-                      </div>
+                      <TableSkeleton rows={5} cols={6} />
                     ) : results.length === 0 ? (
                       <div className="text-center py-12 text-slate-400">
                         <AlertTriangle className="mx-auto h-8 w-8 text-amber-500 mb-2" />
@@ -3016,14 +3712,10 @@ const AdminDashboard = () => {
 
                                   {/* PROCTOR STATUS COLUMN */}
                                   <td className="px-4 py-3.5 text-center">
-                                    {monitorExam?.assessmentType === "coding_hybrid" ? (
-                                      r.codingPhase === "ide_unlocked" ? (
-                                        <Badge className="bg-purple-100 text-purple-800 border border-purple-300 text-[10px] rounded font-extrabold uppercase py-0.5 px-2 animate-pulse">
-                                          IDE Unlocked
-                                        </Badge>
-                                      ) : r.isActive ? (
+                                    {isPaperCodeType(monitorExam?.assessmentType) ? (
+                                      r.isActive ? (
                                         <Badge className="bg-blue-50 text-blue-700 border border-blue-100 text-[10px] rounded font-bold uppercase py-0.5 px-2 animate-pulse">
-                                          {r.assignedSet ? `Writing (${r.assignedSet})` : "In Lobby"}
+                                          {r.assignedSet ? `Viewing Paper (${r.assignedSet})` : "In Lobby"}
                                         </Badge>
                                       ) : r.terminated ? (
                                         <Badge className="bg-red-50 text-red-700 border border-red-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
@@ -3031,7 +3723,7 @@ const AdminDashboard = () => {
                                         </Badge>
                                       ) : (
                                         <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
-                                          Evaluated
+                                          Closed
                                         </Badge>
                                       )
                                     ) : (
@@ -3065,6 +3757,16 @@ const AdminDashboard = () => {
                                   {/* ACTION COLUMN */}
                                   <td className="px-4 py-3.5 text-right">
                                     <div className="flex justify-end gap-1.5">
+                                      {isPaperCodeType(monitorExam?.assessmentType) && r.isActive && (
+                                        <Button
+                                          size="sm"
+                                          disabled={actionLoadingMap[`completeExam_${r.studentEmail}`]}
+                                          className="h-7 px-2 text-[10px] gap-1 font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center shadow-sm"
+                                          onClick={() => handleCompleteCodingExam(monitorExam.examCode, r.studentEmail)}
+                                        >
+                                          Close Paper
+                                        </Button>
+                                      )}
                                       {r.isActive && (
                                         <Button
                                           variant="destructive"
@@ -3098,294 +3800,6 @@ const AdminDashboard = () => {
                 </div>
               )}
             </div>
-          ) : activeTab === "coding_eval" ? (
-            /* ======================================= */
-            /* 💻 DEDICATED CODING EVALUATOR PANEL */
-            /* ======================================= */
-            <div className="space-y-6 text-left">
-              {/* EXAM SELECTION & BANNER */}
-              <div className="p-6 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-                  <div>
-                    <h2 className="text-base font-black text-slate-900 flex items-center gap-2">
-                      <Code2 className="h-5 w-5 text-purple-600" />
-                      Coding Hybrid Assessment Evaluator & Marks Desk
-                    </h2>
-                    <p className="text-xs text-slate-400 font-medium leading-relaxed mt-0.5">
-                      Control Local IDE unlocks, enter step-by-step paper/execution marks, and finalize candidate evaluations.
-                    </p>
-                  </div>
-                  <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-xs font-bold px-3 py-1 rounded-lg self-start md:self-center">
-                    Coding Hybrid Drives Only
-                  </Badge>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-bold text-slate-600">Select Coding Hybrid Assessment Exam</Label>
-                  {exams.filter(ex => ex.assessmentType === "coding_hybrid").length === 0 ? (
-                    <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl text-xs font-semibold text-purple-900 flex items-center justify-between gap-4">
-                      <span>No Coding Assessment Drives created yet. Create a new exam with type <strong>"Coding Assessment (Hybrid Set-Wise)"</strong>.</span>
-                      <CreateExamDialog onExamCreated={fetchExams} />
-                    </div>
-                  ) : (
-                    <select
-                      value={selectedExamCodeForCodingEval || (monitorExam?.assessmentType === "coding_hybrid" ? monitorExam.examCode : "")}
-                      onChange={(e) => {
-                        const code = e.target.value;
-                        setSelectedExamCodeForCodingEval(code);
-                        const found = exams.find(ex => ex.examCode === code);
-                        if (found) setMonitorExam(found);
-                      }}
-                      className="w-full max-w-md h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-sm font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500 shadow-sm cursor-pointer"
-                    >
-                      {exams
-                        .filter((ex) => ex.assessmentType === "coding_hybrid")
-                        .map((ex) => (
-                          <option key={ex._id} value={ex.examCode}>
-                            {ex.title} ({ex.examCode}) — {ex.questionSets?.length || 4} Question Sets
-                          </option>
-                        ))}
-                    </select>
-                  )}
-                </div>
-              </div>
-
-              {/* CANDIDATE EVALUATION CARDS & TABLE */}
-              {monitorExam && monitorExam.assessmentType === "coding_hybrid" ? (
-                <div className="p-6 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
-                  {/* TOP SUMMARY STATS FOR SELECTED CODING EXAM */}
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pb-2">
-                    <div className="p-3 bg-purple-50/50 border border-purple-100 rounded-xl">
-                      <span className="text-[9px] uppercase font-extrabold text-purple-600">Question Sets</span>
-                      <div className="text-sm font-black text-purple-900 mt-0.5">
-                        {monitorExam.questionSets?.length || 4} Sets (A, B, C, D)
-                      </div>
-                    </div>
-
-                    <div className="p-3 bg-slate-50 border border-slate-100 rounded-xl">
-                      <span className="text-[9px] uppercase font-extrabold text-slate-400">Total Registered</span>
-                      <div className="text-sm font-black text-slate-800 mt-0.5">
-                        {results.length} Candidates
-                      </div>
-                    </div>
-
-                    <div className="p-3 bg-slate-50 border border-slate-100 rounded-xl">
-                      <span className="text-[9px] uppercase font-extrabold text-slate-400">IDE Access Unlocked</span>
-                      <div className="text-sm font-black text-purple-700 mt-0.5">
-                        {results.filter(r => r.allowLocalIdeSwitch).length} Candidates
-                      </div>
-                    </div>
-
-                    <div className="p-3 bg-slate-50 border border-slate-100 rounded-xl">
-                      <span className="text-[9px] uppercase font-extrabold text-slate-400">Graded Submissions</span>
-                      <div className="text-sm font-black text-emerald-600 mt-0.5">
-                        {results.filter(r => (r.paperLogicMarks || 0) + (r.executionOutputMarks || 0) > 0).length} Candidates
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900">
-                        Candidate Grading Matrix: {monitorExam.title} ({monitorExam.examCode})
-                      </h3>
-                      <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
-                        Manage IDE unlocks, paper logic (50 max), execution output (50 max), and complete exam dispatch.
-                      </p>
-                    </div>
-                    <Button
-                      size="sm"
-                      disabled={refreshingTab === "coding_eval"}
-                      className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold h-8 px-3 rounded-lg shadow-sm gap-1"
-                      onClick={() => handleRefreshComponent("coding_eval", fetchUpdates)}
-                    >
-                      <RotateCcw className={`h-3.5 w-3.5 ${refreshingTab === "coding_eval" ? "animate-spin" : ""}`} /> Refresh List
-                    </Button>
-                  </div>
-
-                  {results.length === 0 ? (
-                    <div className="text-center py-12 text-slate-400 text-xs font-semibold">
-                      No candidates have entered this coding assessment lobby yet.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto border border-slate-200 rounded-2xl bg-white shadow-sm">
-                      <table className="w-full text-slate-700 text-xs text-left align-middle border-collapse">
-                        <thead>
-                          <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase font-bold text-[10px] tracking-wider whitespace-nowrap">
-                            <th className="px-4 py-3.5 w-12 text-center">
-                              <input
-                                type="checkbox"
-                                checked={selectedStudentEmails.length > 0 && selectedStudentEmails.length === results.map((r: any) => r.studentEmail).filter(Boolean).length}
-                                onChange={handleToggleSelectAllStudents}
-                                className="h-4 w-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
-                              />
-                            </th>
-                            <th className="px-4 py-3.5 min-w-[160px]">Student Name</th>
-                            <th className="px-4 py-3.5 min-w-[220px]">Email Address</th>
-                            <th className="px-4 py-3.5 text-center min-w-[130px]">Assigned Set</th>
-                            <th className="px-4 py-3.5 text-center min-w-[200px]">Graded Marks Breakdown</th>
-                            <th className="px-4 py-3.5 text-center min-w-[150px]">IDE & Phase Status</th>
-                            <th className="px-4 py-3.5 text-right min-w-[280px]">Evaluation Controls</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 font-sans">
-                          {results.map((r) => {
-                            const isCompleted = r.codingPhase === "completed" || !!r.submittedAt || (r._id && !r._id.toString().startsWith("active-"));
-
-                            return (
-                              <tr key={r._id} className={`transition-colors whitespace-nowrap ${selectedStudentEmails.includes(r.studentEmail) ? "bg-purple-50/60" : "hover:bg-slate-50/60"}`}>
-                                <td className="px-4 py-3.5 text-center">
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedStudentEmails.includes(r.studentEmail)}
-                                    onChange={() => handleToggleSelectStudent(r.studentEmail)}
-                                    className="h-4 w-4 rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
-                                  />
-                                </td>
-                                <td className="px-4 py-3.5 font-bold text-slate-800">
-                                  <div className="flex items-center gap-2">
-                                    <span>{r.studentName}</span>
-                                    {r.isActive && !isCompleted && (
-                                      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${r.isOffline ? "bg-red-400" : "bg-emerald-500 animate-pulse"}`} title={r.isOffline ? "Offline" : "Active Online"} />
-                                    )}
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3.5 text-slate-500 font-mono text-[11px]">{r.studentEmail || "N/A"}</td>
-                                
-                                <td className="px-4 py-3.5 text-center">
-                                  <span className={`px-2.5 py-1 text-xs font-black rounded-lg border ${
-                                    r.assignedSet
-                                      ? "bg-purple-600 text-white border-purple-700 shadow-sm"
-                                      : "bg-amber-50 text-amber-800 border-amber-250 font-bold"
-                                  }`}>
-                                    {r.assignedSet || "Awaiting Set"}
-                                  </span>
-                                </td>
-
-                                <td className="px-4 py-3.5 text-center">
-                                  <div className="flex flex-col items-center justify-center gap-1">
-                                    <div className="flex items-center gap-2 text-[11px]">
-                                      <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-bold border border-emerald-200">
-                                        Paper: {r.paperLogicMarks || 0} / 50
-                                      </span>
-                                      <span className="text-purple-700 bg-purple-50 px-2 py-0.5 rounded font-bold border border-purple-200">
-                                        Exec: {r.executionOutputMarks || 0} / 50
-                                      </span>
-                                    </div>
-                                    <span className="text-slate-900 font-extrabold text-xs">
-                                      Total: {(r.paperLogicMarks || 0) + (r.executionOutputMarks || 0)} / 100
-                                    </span>
-                                  </div>
-                                </td>
-
-                                <td className="px-4 py-3.5 text-center">
-                                  {isCompleted ? (
-                                    <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
-                                      Completed & Graded
-                                    </Badge>
-                                  ) : r.allowLocalIdeSwitch ? (
-                                    <Badge className="bg-purple-100 text-purple-800 border border-purple-300 text-[10px] rounded font-black uppercase py-0.5 px-2.5 animate-pulse">
-                                      IDE Access Unlocked
-                                    </Badge>
-                                  ) : r.isActive ? (
-                                    <Badge className="bg-blue-50 text-blue-700 border border-blue-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
-                                      {r.assignedSet ? `Writing (${r.assignedSet})` : "In Lobby"}
-                                    </Badge>
-                                  ) : (
-                                    <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
-                                      Completed & Graded
-                                    </Badge>
-                                  )}
-                                </td>
-
-                                <td className="px-4 py-3.5 text-right">
-                                  <div className="flex justify-end items-center gap-2">
-                                    <Button
-                                      size="sm"
-                                      disabled={isCompleted || actionLoadingMap[`toggleIde_${r.studentEmail}`]}
-                                      className={`h-8 px-3 text-xs font-extrabold rounded-xl shadow-sm disabled:opacity-50 disabled:cursor-not-allowed ${
-                                        r.allowLocalIdeSwitch
-                                          ? "bg-amber-500 hover:bg-amber-600 text-white"
-                                          : "bg-purple-600 hover:bg-purple-700 text-white"
-                                      }`}
-                                      onClick={() => handleToggleIdeAccess(monitorExam?.examCode || "", r.studentEmail, !r.allowLocalIdeSwitch)}
-                                    >
-                                      {actionLoadingMap[`toggleIde_${r.studentEmail}`] ? (
-                                        <>
-                                          <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1" />
-                                          Updating...
-                                        </>
-                                      ) : r.allowLocalIdeSwitch ? "Lock IDE" : "Unlock IDE"}
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      disabled={isCompleted || actionLoadingMap[`updateMarks_${r.studentEmail}`]}
-                                      className="h-8 px-3 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                                      onClick={async () => {
-                                        const { value: formValues } = await Swal.fire({
-                                          title: `Grade Candidate: ${r.studentName}`,
-                                          html:
-                                            `<div class="text-left text-xs space-y-3 font-bold text-slate-700">` +
-                                            `<div><label class="block mb-1">Paper Logic Marks (Max: 50)</label><input id="swal-paper" type="number" class="w-full h-9 px-3 border rounded-lg text-sm bg-slate-50" value="${r.paperLogicMarks || 0}" /></div>` +
-                                            `<div><label class="block mb-1">Execution Output Marks (Max: 50)</label><input id="swal-exec" type="number" class="w-full h-9 px-3 border rounded-lg text-sm bg-slate-50" value="${r.executionOutputMarks || 0}" /></div>` +
-                                            `</div>`,
-                                          focusConfirm: false,
-                                          showCancelButton: true,
-                                          confirmButtonText: "Save Marks",
-                                          confirmButtonColor: "#3b82f6",
-                                          preConfirm: () => {
-                                            return [
-                                              (document.getElementById("swal-paper") as HTMLInputElement).value,
-                                              (document.getElementById("swal-exec") as HTMLInputElement).value
-                                            ];
-                                          }
-                                        });
-
-                                        if (formValues) {
-                                          const pMarks = parseInt(formValues[0]) || 0;
-                                          const eMarks = parseInt(formValues[1]) || 0;
-                                          await handleUpdateCodingMarks(monitorExam?.examCode || "", r.studentEmail, pMarks, eMarks);
-                                        }
-                                      }}
-                                    >
-                                      {actionLoadingMap[`updateMarks_${r.studentEmail}`] ? (
-                                        <>
-                                          <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1" />
-                                          Saving...
-                                        </>
-                                      ) : "Grade Marks"}
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      disabled={isCompleted || actionLoadingMap[`completeExam_${r.studentEmail}`]}
-                                      className="h-8 px-3 text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                                      onClick={() => handleCompleteCodingExam(monitorExam?.examCode || "", r.studentEmail)}
-                                    >
-                                      {actionLoadingMap[`completeExam_${r.studentEmail}`] ? (
-                                        <>
-                                          <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin mr-1" />
-                                          Finalizing...
-                                        </>
-                                      ) : isCompleted ? "Finalized" : "Complete"}
-                                    </Button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-center py-20 text-slate-400 bg-white border border-slate-200 rounded-2xl shadow-sm text-xs font-semibold">
-                  Please select a Coding Hybrid assessment exam above to open the Evaluation Desk.
-                </div>
-              )}
-            </div>
           ) : activeTab === "questions" ? (
             /* ======================================= */
             /* 📂 INLINE QUESTION BANK EDITOR PANEL */
@@ -3404,6 +3818,9 @@ const AdminDashboard = () => {
                         if (selected) {
                           setManagingExamQuestions(selected);
                           setEditingQuestionIndex(null);
+                          ensureFullExam(selected).then((full) => {
+                            if (full) setManagingExamQuestions(full);
+                          });
                         } else {
                           setManagingExamQuestions(null);
                         }
@@ -3438,9 +3855,9 @@ const AdminDashboard = () => {
                         <h2 className="text-base font-black text-slate-900">
                           Question Bank: {managingExamQuestions.title} ({managingExamQuestions.examCode})
                         </h2>
-                        {managingExamQuestions.assessmentType === "coding_hybrid" ? (
+                        {isPaperCodeType(managingExamQuestions.assessmentType) ? (
                           <span className="bg-purple-100 text-purple-800 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-purple-200 uppercase">
-                            Coding Assessment (Multi-Set)
+                            Paper Code (Multi-Set)
                           </span>
                         ) : (
                           <span className="bg-blue-100 text-blue-800 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-blue-200 uppercase">
@@ -3449,13 +3866,13 @@ const AdminDashboard = () => {
                         )}
                       </div>
                       <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
-                        {managingExamQuestions.assessmentType === "coding_hybrid"
+                        {isPaperCodeType(managingExamQuestions.assessmentType)
                           ? "Preview and inspect question paper sets (Set A, B, C, D), Google Drive PDF documents, and problem statements."
                           : "Manage individual questions, types, options, correct answers, and marks scoring."}
                       </p>
                     </div>
 
-                    {managingExamQuestions.assessmentType !== "coding_hybrid" && editingQuestionIndex === null && (
+                    {!isPaperCodeType(managingExamQuestions.assessmentType) && editingQuestionIndex === null && (
                       <Button
                         onClick={handleStartAddQuestion}
                         className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs h-9 px-3 rounded-lg flex items-center gap-1 self-start md:self-center shrink-0"
@@ -3464,7 +3881,7 @@ const AdminDashboard = () => {
                       </Button>
                     )}
 
-                    {managingExamQuestions.assessmentType === "coding_hybrid" && (
+                    {isPaperCodeType(managingExamQuestions.assessmentType) && (
                       <Button
                         onClick={() => handleOpenEdit(managingExamQuestions)}
                         className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs h-9 px-3.5 rounded-xl flex items-center gap-1.5 self-start md:self-center shrink-0 shadow"
@@ -3474,7 +3891,7 @@ const AdminDashboard = () => {
                     )}
                   </div>
 
-                  {managingExamQuestions.assessmentType === "coding_hybrid" ? (
+                  {isPaperCodeType(managingExamQuestions.assessmentType) ? (
                     /* ==================================================== */
                     /* 📜 CODING HYBRID QUESTION SETS PREVIEW & INSPECTOR */
                     /* ==================================================== */
@@ -3528,13 +3945,10 @@ const AdminDashboard = () => {
 
                                   <div className="flex items-center gap-2 text-xs font-bold">
                                     <span className="bg-slate-800 text-purple-300 px-3 py-1 rounded-lg border border-purple-500/30">
-                                      Paper Marks: {currentSet.paperMaxMarks || 50}
-                                    </span>
-                                    <span className="bg-slate-800 text-indigo-300 px-3 py-1 rounded-lg border border-indigo-500/30">
-                                      Execution Marks: {currentSet.executionMaxMarks || 50}
+                                      Written Test Paper Only
                                     </span>
                                     <span className="bg-emerald-950 text-emerald-400 px-3 py-1 rounded-lg border border-emerald-800 font-black">
-                                      Total: {(currentSet.paperMaxMarks || 50) + (currentSet.executionMaxMarks || 50)} Marks
+                                      Timer / Admin Controlled
                                     </span>
                                   </div>
                                 </div>
@@ -3772,7 +4186,7 @@ const AdminDashboard = () => {
                       <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "analysis" ? "animate-spin" : ""}`} /> Refresh Analysis
                     </Button>
 
-                    {viewingExamAnalysis && analysisResults.length > 0 && (
+                    {viewingExamAnalysis && analysisResults.length > 0 && !isPaperCodeType(viewingExamAnalysis.assessmentType) && (
                       <>
                         <Button
                           onClick={handleExportToExcel}
@@ -3794,10 +4208,7 @@ const AdminDashboard = () => {
 
               {viewingExamAnalysis ? (
                 loadingAnalysis ? (
-                  <div className="text-center py-24 text-slate-400 bg-white border rounded-2xl shadow-sm text-xs font-semibold">
-                    <span className="w-5 h-5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin inline-block mr-2 align-middle" />
-                    Generating performance metrics...
-                  </div>
+                  <AnalysisSkeleton />
                 ) : !analysisResults.length ? (
                   <div className="text-center py-24 text-slate-400 bg-white border rounded-2xl shadow-sm text-xs">
                     <AlertTriangle className="mx-auto h-8 w-8 text-amber-500 mb-2" />
@@ -3806,26 +4217,39 @@ const AdminDashboard = () => {
                 ) : (
                   <div className="space-y-6">
                     {/* OVERVIEW SCORECARDS */}
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
-                      <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
-                        <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
-                        <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
-                      </div>
-                      <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
-                        <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score</div>
-                        <div className="text-2xl font-black text-indigo-600 mt-1">{analysisStats?.avgScore} / {analysisStats?.totalMarks}</div>
-                      </div>
-                      <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
-                        <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score</div>
-                        <div className="text-2xl font-black text-emerald-600 mt-1">{analysisStats?.highestScore} / {analysisStats?.totalMarks}</div>
-                      </div>
-                      <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-amber-500">
-                        <div className="text-[10px] uppercase font-bold text-amber-400 font-extrabold">Pass Rate (&ge;50%)</div>
-                        <div className="text-2xl font-black text-amber-600 mt-1">
-                          {((analysisResults.filter(r => (r.score || 0) >= (analysisStats?.totalMarks || 0) * 0.5).length / analysisResults.length) * 100).toFixed(0)}%
+                    {isPaperCodeType(viewingExamAnalysis.assessmentType) ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-left">
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+                          <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
+                          <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
+                        </div>
+                        <div className="p-4 bg-white border border-purple-200 rounded-2xl shadow-sm border-l-4 border-l-purple-500">
+                          <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Paper Sharing Mode</div>
+                          <div className="text-sm font-black text-purple-800 mt-1">Panel-Only Set Distribution (No Marks / Execution)</div>
                         </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+                          <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
+                          <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
+                        </div>
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
+                          <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score</div>
+                          <div className="text-2xl font-black text-indigo-600 mt-1">{analysisStats?.avgScore} / {analysisStats?.totalMarks}</div>
+                        </div>
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
+                          <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score</div>
+                          <div className="text-2xl font-black text-emerald-600 mt-1">{analysisStats?.highestScore} / {analysisStats?.totalMarks}</div>
+                        </div>
+                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-amber-500">
+                          <div className="text-[10px] uppercase font-bold text-amber-400 font-extrabold">Pass Rate (&ge;50%)</div>
+                          <div className="text-2xl font-black text-amber-600 mt-1">
+                            {((analysisResults.filter(r => (r.score || 0) >= (analysisStats?.totalMarks || 0) * 0.5).length / analysisResults.length) * 100).toFixed(0)}%
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {/* TABULAR MARKS REPORT & BATCH MATRIX */}
                     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 text-left">
@@ -3888,10 +4312,14 @@ const AdminDashboard = () => {
                                 <th className="px-4 py-3">Name</th>
                                 <th className="px-4 py-3">Roll Number</th>
                                 <th className="px-4 py-3">Email</th>
-                                <th className="px-4 py-3 text-center">Score</th>
+                                <th className="px-4 py-3 text-center">
+                                  {isPaperCodeType(viewingExamAnalysis.assessmentType) ? "Assigned Set" : "Score"}
+                                </th>
                                 <th className="px-4 py-3 text-center">Behavior Logs (Tab/Face/Noise/FS/Net)</th>
                                 <th className="px-4 py-3 text-center">Proctor Status</th>
-                                <th className="px-4 py-3 text-center">Mail Delivery</th>
+                                {!isPaperCodeType(viewingExamAnalysis.assessmentType) && (
+                                  <th className="px-4 py-3 text-center">Mail Delivery</th>
+                                )}
                                 <th className="px-4 py-3 text-right">Actions</th>
                               </tr>
                             </thead>
@@ -3915,7 +4343,11 @@ const AdminDashboard = () => {
                                     <td className="px-4 py-2.5 font-bold text-slate-800">{r.studentName}</td>
                                     <td className="px-4 py-2.5 font-semibold text-slate-650 uppercase tracking-wider">{r.studentRollNumber || "N/A"}</td>
                                     <td className="px-4 py-2.5 font-mono text-slate-400">{r.studentEmail}</td>
-                                    <td className="px-4 py-2.5 text-center font-black text-indigo-600">{r.score} / {analysisStats?.totalMarks}</td>
+                                    <td className="px-4 py-2.5 text-center font-black text-indigo-600">
+                                      {isPaperCodeType(viewingExamAnalysis.assessmentType)
+                                        ? (r.assignedSet || "Assigned")
+                                        : `${r.score} / ${analysisStats?.totalMarks}`}
+                                    </td>
                                     <td className="px-4 py-2.5 text-center font-semibold text-slate-550 text-[10px]">
                                        Tab: <span className={r.tabSwitchCount > 0 ? "text-amber-600" : ""}>{r.tabSwitchCount || 0}</span> | Face: <span className={r.faceWarningCount > 0 ? "text-amber-650" : ""}>{r.faceWarningCount || 0}</span> | Noise: <span className={r.noiseWarningCount > 0 ? "text-amber-650" : ""}>{r.noiseWarningCount || 0}</span> | FS: <span className={r.fullScreenExitCount > 0 ? "text-amber-650" : ""}>{r.fullScreenExitCount || 0}</span> | Net: <span className={r.internetIssueCount > 0 ? "text-amber-650" : ""}>{r.internetIssueCount || 0}</span>
                                      </td>
@@ -3928,19 +4360,32 @@ const AdminDashboard = () => {
                                         <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5">Completed</Badge>
                                       )}
                                     </td>
-                                    <td className="px-4 py-2.5 text-center">
-                                      {r.isEmailed ? (
-                                        <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
-                                          <Mail className="h-2.5 w-2.5 text-emerald-650" /> Sent
-                                        </Badge>
-                                      ) : (
-                                        <Badge className="bg-slate-50 text-slate-500 border border-slate-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
-                                          <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
-                                        </Badge>
-                                      )}
-                                    </td>
+                                    {!isPaperCodeType(viewingExamAnalysis.assessmentType) && (
+                                      <td className="px-4 py-2.5 text-center">
+                                        {r.isEmailed ? (
+                                          <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
+                                            <Mail className="h-2.5 w-2.5 text-emerald-650" /> Sent
+                                          </Badge>
+                                        ) : (
+                                          <Badge className="bg-slate-50 text-slate-500 border border-slate-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
+                                            <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
+                                          </Badge>
+                                        )}
+                                      </td>
+                                    )}
                                     <td className="px-4 py-2.5 text-right">
                                       <div className="flex gap-1.5 justify-end">
+                                        {r.isActive && !r.terminated && (
+                                          <Button
+                                            variant="destructive"
+                                            size="sm"
+                                            disabled={actionLoadingMap[`terminate_${r.studentEmail}`]}
+                                            className="h-7 px-2 text-[10px] gap-1 font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg flex items-center shadow-sm"
+                                            onClick={() => handleTerminateStudent(selectedExamCodeForAnalysis, r.studentEmail)}
+                                          >
+                                            <AlertTriangle className="h-3 w-3" /> Terminate
+                                          </Button>
+                                        )}
                                         <Button
                                           variant="outline"
                                           size="sm"
@@ -3949,14 +4394,16 @@ const AdminDashboard = () => {
                                         >
                                           <Eye className="h-3 w-3" /> View Answers
                                         </Button>
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-emerald-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
-                                          onClick={() => handleManualSendEmail(selectedExamCodeForAnalysis, r.studentEmail)}
-                                        >
-                                          <Mail className="h-3 w-3" /> Send Mail
-                                        </Button>
+                                        {!isPaperCodeType(viewingExamAnalysis.assessmentType) && (
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-emerald-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
+                                            onClick={() => handleManualSendEmail(selectedExamCodeForAnalysis, r.studentEmail)}
+                                          >
+                                            <Mail className="h-3 w-3" /> Send Mail
+                                          </Button>
+                                        )}
                                         <Button
                                           variant="outline"
                                           size="sm"
@@ -4149,6 +4596,14 @@ const AdminDashboard = () => {
               </div>
           ) : activeTab === "set_allocation" ? (
             <SetAllocationManagement exams={exams} onRefreshExams={fetchExams} />
+          ) : activeTab === "coding_bank" ? (
+            <CodingQuestionBank />
+          ) : activeTab === "interviews" ? (
+            <InterviewManagementHub />
+          ) : activeTab === "interview_analytics" ? (
+            <InterviewAnalyticsDashboard />
+          ) : activeTab === "coding_reports" ? (
+            <CodingAdminReports />
           ) : activeTab === "traffic" ? (
             <TrafficManagement />
           ) : activeTab === "users_mgmt" ? (
@@ -4415,165 +4870,6 @@ const AdminDashboard = () => {
 
         </div>
       </main>
-
-      {/* ======================================= */}
-      {/* 📂 QUESTION BANK EDITOR MODAL */}
-      {/* ======================================= */}
-      <Dialog open={!!managingExamQuestions} onOpenChange={(v) => !v && setManagingExamQuestions(null)}>
-        <DialogContent className="max-w-4xl w-full rounded-2xl p-6 max-h-[80vh] overflow-y-auto font-sans">
-          {managingExamQuestions && (
-            <>
-              <DialogHeader className="border-b border-slate-100 pb-3 mb-3 flex flex-row items-center justify-between">
-                <div className="text-left">
-                  <DialogTitle className="text-base font-bold text-slate-900">
-                    Question Bank: {managingExamQuestions?.title} ({managingExamQuestions?.examCode})
-                  </DialogTitle>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    Manage individual questions, types, options, correct answers, and marks scoring.
-                  </p>
-                </div>
-                {editingQuestionIndex === null && (
-                  <Button
-                    onClick={handleStartAddQuestion}
-                    className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs h-9 px-3 rounded-lg flex items-center gap-1 shrink-0"
-                  >
-                    <Plus className="h-4 w-4" /> Add Question
-                  </Button>
-                )}
-              </DialogHeader>
-
-              {editingQuestionIndex !== null ? (
-                <div className="space-y-4 pt-2 text-left text-xs font-bold text-slate-700">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-bold text-slate-500">Question Type</Label>
-                      <select
-                        value={qEditorType}
-                        onChange={(e) => setQEditorType(e.target.value)}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 focus:outline-none"
-                      >
-                        <option value="MCQ">MCQ (Single Correct)</option>
-                        <option value="MSQ">MSQ (Multiple Selection)</option>
-                        <option value="FIB">Fill in the Blanks</option>
-                        <option value="NUM">Numerical Answer</option>
-                        <option value="DES">Descriptive / Essay</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-bold text-slate-500">Section Name</Label>
-                      <Input value={qEditorSection} onChange={(e) => setQEditorSection(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                    </div>
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-bold text-slate-500">Question Text</Label>
-                    <textarea value={qEditorQuestion} onChange={(e) => setQEditorQuestion(e.target.value)} className="w-full min-h-[60px] p-2 text-sm border border-slate-200 rounded-xl bg-slate-50 font-medium text-slate-800" />
-                  </div>
-                  {["MCQ", "MSQ"].includes(qEditorType) && (
-                    <div className="p-3 bg-slate-50 border rounded-xl grid grid-cols-2 gap-2">
-                      <div>
-                        <Label className="text-[10px] text-slate-400">Option A</Label>
-                        <Input value={qEditorOptA} onChange={(e) => setQEditorOptA(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                      </div>
-                      <div>
-                        <Label className="text-[10px] text-slate-400">Option B</Label>
-                        <Input value={qEditorOptB} onChange={(e) => setQEditorOptB(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                      </div>
-                      <div>
-                        <Label className="text-[10px] text-slate-400">Option C</Label>
-                        <Input value={qEditorOptC} onChange={(e) => setQEditorOptC(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                      </div>
-                      <div>
-                        <Label className="text-[10px] text-slate-400">Option D</Label>
-                        <Input value={qEditorOptD} onChange={(e) => setQEditorOptD(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                      </div>
-                    </div>
-                  )}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="md:col-span-2">
-                      <Label className="text-xs font-bold text-slate-500">Correct Answer</Label>
-                      <Input value={qEditorCorrectAnswer} onChange={(e) => setQEditorCorrectAnswer(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10 font-bold text-slate-800" />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <Label className="text-xs font-bold text-slate-500">Marks</Label>
-                        <Input type="number" value={qEditorMarks} onChange={(e) => setQEditorMarks(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                      </div>
-                      <div>
-                        <Label className="text-xs font-bold text-slate-500">Neg Marks</Label>
-                        <Input type="number" step="0.01" value={qEditorNegMarks} onChange={(e) => setQEditorNegMarks(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <Label className="text-xs font-bold text-slate-500">Code Snippet (Optional)</Label>
-                      <textarea value={qEditorCodeSnippet} onChange={(e) => setQEditorCodeSnippet(e.target.value)} className="w-full min-h-[40px] p-2 text-xs font-mono border rounded-xl bg-slate-900 text-green-400" />
-                    </div>
-                    <div>
-                      <Label className="text-xs font-bold text-slate-500">Image URL (Optional)</Label>
-                      <Input value={qEditorImageUrl} onChange={(e) => setQEditorImageUrl(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                    </div>
-                  </div>
-                  <div className="flex gap-2 justify-end pt-2">
-                    <Button variant="outline" onClick={() => setEditingQuestionIndex(null)} className="h-10 text-xs font-bold px-4 border rounded-xl">Cancel</Button>
-                    <Button onClick={handleSaveQuestion} disabled={updating} className="bg-blue-600 text-white font-bold h-10 text-xs px-6 rounded-xl">Save</Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-4 pt-2 text-left">
-                  {(!managingExamQuestions.questions || managingExamQuestions.questions.length === 0) ? (
-                    <div className="text-center py-12 text-slate-400 text-sm">No questions in this exam.</div>
-                  ) : (
-                    <div className="space-y-3">
-                       {managingExamQuestions.questions.map((q: any, idx: number) => {
-                        const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
-                        return (
-                          <div key={q._id || idx} className="p-4 border rounded-xl bg-white relative">
-                            <div className="flex items-center gap-2 mb-2">
-                              <span className="text-[10px] bg-slate-100 text-slate-500 font-bold px-2 py-0.5 rounded">Q{idx + 1}</span>
-                              <span className="text-[10px] bg-blue-50 text-blue-700 font-bold px-2 py-0.5 rounded">Section: {q.section || "General"}</span>
-                              <span className="text-[10px] bg-emerald-50 text-emerald-700 font-bold px-2 py-0.5 rounded">{qType}</span>
-                              {q.isGraceAwarded && (
-                                <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-250 font-extrabold px-2 py-0.5 rounded animate-pulse">
-                                  Grace Awarded
-                                </span>
-                              )}
-                              <span className="text-[10px] text-slate-400 font-bold ml-auto">Marks: {q.marks || 1}</span>
-                            </div>
-                            <div className="text-slate-800 font-semibold text-xs mb-3 pr-20">{q.question}</div>
-                            {["MCQ", "MSQ"].includes(qType) && q.options && (
-                              <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-500 mb-3 bg-slate-50 p-2 rounded border">
-                                <div><strong>A.</strong> {q.options.A}</div>
-                                <div><strong>B.</strong> {q.options.B}</div>
-                                <div><strong>C.</strong> {q.options.C}</div>
-                                <div><strong>D.</strong> {q.options.D}</div>
-                              </div>
-                            )}
-                            <div className="text-[11px] font-bold text-slate-500">Correct Answer: <span className="text-blue-600">{q.correctAnswer}</span></div>
-                            <div className="absolute right-4 bottom-4 inline-flex gap-1">
-                              {q.isGraceAwarded ? (
-                                <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100" onClick={() => handleToggleGraceMarks(idx, q, false)}>
-                                  Revoke Grace
-                                </Button>
-                              ) : (
-                                <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-slate-500 hover:bg-slate-50" onClick={() => handleToggleGraceMarks(idx, q, true)}>
-                                  Award Grace
-                                </Button>
-                              )}
-                              <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-amber-600" onClick={() => handleStartEditQuestion(idx, q)}>Edit</Button>
-                              <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-red-650" onClick={() => handleDeleteQuestion(idx)}>Delete</Button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
 
       {/* ======================================= */}
       {/* 👁️ STUDENT SUBMISSION VIEWER MODAL */}

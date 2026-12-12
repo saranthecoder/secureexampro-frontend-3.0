@@ -1,0 +1,373 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  RefreshCw,
+  Shield,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Wifi,
+  WifiOff,
+  Pause,
+  Play,
+  Send,
+  Ban,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
+import { codingApi } from "@/services/codingApi";
+import { CodingExamSummary, CodingLiveMonitorCandidate, CodingLiveMonitorPayload } from "@/types/coding";
+import Swal from "sweetalert2";
+
+interface CodingLiveMonitorProps {
+  exams: CodingExamSummary[];
+  initialExamId?: string;
+}
+
+function formatDurationSeconds(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}m ${String(r).padStart(2, "0")}s`;
+}
+
+export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
+  exams,
+  initialExamId = "",
+}) => {
+  const [selectedExamId, setSelectedExamId] = useState(
+    initialExamId || (exams[0]?._id ?? "")
+  );
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [snapshot, setSnapshot] = useState<CodingLiveMonitorPayload | null>(null);
+  const [actingId, setActingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedExamId && exams.length > 0) {
+      setSelectedExamId(initialExamId || exams[0]._id);
+    }
+  }, [exams, initialExamId, selectedExamId]);
+
+  const fetchMonitor = useCallback(async () => {
+    if (!selectedExamId) return;
+    setLoading(true);
+    try {
+      const data = await codingApi.getLiveExamMonitor(selectedExamId);
+      setSnapshot(data);
+    } catch (err: any) {
+      console.error("Live monitor fetch error:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedExamId]);
+
+  useEffect(() => {
+    fetchMonitor();
+  }, [fetchMonitor]);
+
+  useEffect(() => {
+    if (!autoRefresh || !selectedExamId) return;
+    const id = setInterval(fetchMonitor, 5000);
+    return () => clearInterval(id);
+  }, [autoRefresh, selectedExamId, fetchMonitor]);
+
+  const handleProctorAction = async (
+    cand: CodingLiveMonitorCandidate,
+    action: "force_submit" | "terminate" | "clear_flag"
+  ) => {
+    if (!cand.attemptId) return;
+    if (action !== "clear_flag") {
+      const label = action === "force_submit" ? "Force Submit Attempt" : "Terminate Attempt";
+      const confirm = await Swal.fire({
+        title: `${label}?`,
+        text: `Apply '${label}' for ${cand.candidateName} (${cand.registerId || cand.candidateEmail})?`,
+        icon: "warning",
+        showCancelButton: true,
+        confirmButtonColor: action === "terminate" ? "#dc2626" : "#2563eb",
+        confirmButtonText: `Yes, ${label}`,
+      });
+      if (!confirm.isConfirmed) return;
+    }
+
+    setActingId(cand.attemptId);
+    try {
+      await codingApi.executeProctorAction(cand.attemptId, { action });
+      await fetchMonitor();
+    } catch (err: any) {
+      Swal.fire("Action Failed", err?.response?.data?.message || "Could not update candidate attempt.", "error");
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  if (exams.length === 0) {
+    return (
+      <Card className="border border-slate-200 bg-white rounded-2xl p-10 text-center text-xs text-slate-400">
+        Create a coding examination first to monitor live student attendance.
+      </Card>
+    );
+  }
+
+  const sum = snapshot?.summary;
+
+  return (
+    <div className="space-y-4 text-left">
+      {/* Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="relative flex h-2.5 w-2.5">
+              {autoRefresh && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              )}
+              <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${autoRefresh ? "bg-emerald-500" : "bg-slate-400"}`} />
+            </span>
+            <span className="text-xs font-black text-slate-800">Live Student Monitor</span>
+          </div>
+
+          <select
+            value={selectedExamId}
+            onChange={(e) => setSelectedExamId(e.target.value)}
+            className="h-9 px-3 rounded-lg border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800"
+          >
+            {exams.map((ex) => (
+              <option key={ex._id} value={ex._id}>
+                [{ex.examCode}] {ex.title}
+              </option>
+            ))}
+          </select>
+
+          {snapshot?.serverTime && (
+            <span className="text-[11px] font-mono text-slate-400">
+              Updated: {new Date(snapshot.serverTime).toLocaleTimeString()}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => setAutoRefresh((v) => !v)}
+            className="h-8 text-xs font-bold gap-1.5"
+          >
+            {autoRefresh ? (
+              <>
+                <Pause className="h-3.5 w-3.5 text-amber-600" /> Auto-Refresh (5s) ON
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 text-emerald-600" /> Resume Auto-Refresh
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={fetchMonitor}
+            disabled={loading}
+            className="h-8 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold gap-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh Now
+          </Button>
+        </div>
+      </div>
+
+      {/* Live Status Strip */}
+      {loading && !snapshot ? (
+        <KpiGridSkeleton count={6} />
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          <div className="bg-white border border-emerald-200 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase text-emerald-600">Attending Live</div>
+            <div className="text-xl font-black text-emerald-700 mt-0.5">{sum?.activeNowCount ?? 0}</div>
+          </div>
+          <div className="bg-white border border-amber-200 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase text-amber-600">Idle / Offline</div>
+            <div className="text-xl font-black text-amber-700 mt-0.5">{sum?.idleOrOfflineCount ?? 0}</div>
+          </div>
+          <div className="bg-white border border-blue-200 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase text-blue-600">Submitted</div>
+            <div className="text-xl font-black text-blue-700 mt-0.5">{sum?.submittedCount ?? 0}</div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase text-slate-400">Not Started</div>
+            <div className="text-xl font-black text-slate-700 mt-0.5">{sum?.notStartedCount ?? 0}</div>
+          </div>
+          <div className="bg-white border border-orange-200 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase text-orange-600">Flagged Review</div>
+            <div className="text-xl font-black text-orange-700 mt-0.5">{sum?.flaggedCount ?? 0}</div>
+          </div>
+          <div className="bg-white border border-red-200 rounded-xl p-3">
+            <div className="text-[10px] font-bold uppercase text-red-600">Terminated</div>
+            <div className="text-xl font-black text-red-700 mt-0.5">{sum?.terminatedCount ?? 0}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Candidate Attendance & Telemetry Table */}
+      <Card className="border border-slate-200 bg-white rounded-2xl overflow-hidden shadow-2xs">
+        <CardContent className="p-0">
+          {loading && !snapshot ? (
+            <div className="p-4">
+              <TableSkeleton rows={5} cols={6} />
+            </div>
+          ) : (snapshot?.candidates.length || 0) === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-400 space-y-1">
+              <div className="font-bold text-slate-600">No students have joined or started this exam yet.</div>
+              <div>
+                Share exam code{" "}
+                <span className="font-mono font-bold text-indigo-600">{snapshot?.exam?.examCode || "—"}</span>{" "}
+                with students — as soon as they join with the code and start, they will appear live here.
+              </div>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3 font-bold">Student</th>
+                    <th className="px-4 py-3 font-bold">Live Status</th>
+                    <th className="px-4 py-3 font-bold">Current Question</th>
+                    <th className="px-4 py-3 font-bold">Time Left</th>
+                    <th className="px-4 py-3 font-bold">Progress / Score</th>
+                    <th className="px-4 py-3 font-bold">Security Events</th>
+                    <th className="px-4 py-3 font-bold text-right">Proctor Controls</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {snapshot?.candidates.map((c, idx) => (
+                    <tr key={c.attemptId || c.candidateEmail || idx} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <div className="font-bold text-slate-900">{c.candidateName}</div>
+                        <div className="text-[11px] font-mono text-slate-500">
+                          {c.registerId ? `${c.registerId} • ` : ""}
+                          {c.candidateEmail}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        {c.liveState === "online_active" ? (
+                          <Badge className="bg-emerald-100 text-emerald-800 text-[10px] gap-1">
+                            <Wifi className="h-3 w-3" /> Attending Live
+                          </Badge>
+                        ) : c.liveState === "idle_or_offline" ? (
+                          <Badge className="bg-amber-100 text-amber-800 text-[10px] gap-1">
+                            <WifiOff className="h-3 w-3" /> Idle / Disconnected
+                          </Badge>
+                        ) : c.liveState === "submitted" ? (
+                          <Badge className="bg-blue-100 text-blue-800 text-[10px] gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Submitted
+                          </Badge>
+                        ) : c.liveState === "terminated" ? (
+                          <Badge className="bg-red-100 text-red-800 text-[10px] gap-1">
+                            <Ban className="h-3 w-3" /> Terminated
+                          </Badge>
+                        ) : c.liveState === "expired" ? (
+                          <Badge className="bg-slate-200 text-slate-700 text-[10px]">Expired</Badge>
+                        ) : (
+                          <Badge className="bg-slate-100 text-slate-500 text-[10px]">Not Started</Badge>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 text-slate-700 font-medium max-w-[200px] truncate">
+                        {c.currentQuestionLabel}
+                      </td>
+
+                      <td className="px-4 py-3 font-mono font-bold text-slate-800">
+                        {c.liveState === "online_active" || c.liveState === "idle_or_offline" ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="h-3 w-3 text-emerald-600" />
+                            {formatDurationSeconds(c.remainingSeconds)}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 font-mono">
+                        <span className="font-bold text-slate-900">
+                          {c.questionsSolved}/{c.totalQuestions} AC
+                        </span>
+                        <span className="text-slate-400"> • </span>
+                        <span className="text-indigo-700 font-bold">
+                          {c.totalScore}/{c.maxScore}
+                        </span>
+                      </td>
+
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                            Tab: {c.tabSwitchCount}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                            FS: {c.fullscreenExitCount}
+                          </span>
+                          {c.flaggedForReview && (
+                            <Badge className="bg-amber-100 text-amber-800 text-[10px] gap-1">
+                              <AlertTriangle className="h-3 w-3" /> Flag
+                            </Badge>
+                          )}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3 text-right">
+                        {c.attemptId && (c.status === "in_progress" || c.flaggedForReview) ? (
+                          <div className="flex items-center justify-end gap-1.5">
+                            {c.flaggedForReview && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={actingId === c.attemptId}
+                                onClick={() => handleProctorAction(c, "clear_flag")}
+                                className="h-7 text-[10px] text-emerald-700 border-emerald-200"
+                              >
+                                Clear Flag
+                              </Button>
+                            )}
+                            {c.status === "in_progress" && (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={actingId === c.attemptId}
+                                  onClick={() => handleProctorAction(c, "force_submit")}
+                                  className="h-7 text-[10px] text-blue-700 border-blue-200 gap-1"
+                                >
+                                  <Send className="h-3 w-3" /> Force Submit
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={actingId === c.attemptId}
+                                  onClick={() => handleProctorAction(c, "terminate")}
+                                  className="h-7 text-[10px] bg-red-600 hover:bg-red-700 text-white font-bold gap-1"
+                                >
+                                  <Ban className="h-3 w-3" /> Terminate
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+};
+
+export default CodingLiveMonitor;

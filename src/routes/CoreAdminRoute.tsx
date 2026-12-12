@@ -7,7 +7,7 @@ const CoreAdminRoute = ({ children }: { children: JSX.Element }) => {
 
   if (!isAuthenticated) {
     if (storedUser?.role === "examiner") {
-      return <Navigate to="/login" replace />;
+      return <Navigate to="/examiner-login" replace />;
     }
     return <Navigate to="/coreadmin-login" replace />;
   }

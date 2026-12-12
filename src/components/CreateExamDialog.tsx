@@ -39,9 +39,12 @@ import { toast } from "@/hooks/use-toast";
 
 interface CreateExamDialogProps {
   onExamCreated?: () => void;
+  mode?: "standard" | "paper_code";
+  buttonLabel?: string;
 }
 
-const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
+const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialogProps) => {
+  const defaultAssessmentType = mode === "paper_code" ? "paper_code" : "standard";
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
 
@@ -66,7 +69,7 @@ const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
   const [maxTabSwitches, setMaxTabSwitches] = useState(3);
   const [maxFullScreenExits, setMaxFullScreenExits] = useState(3);
   const [dispatchPolicy, setDispatchPolicy] = useState("manual");
-  const [assessmentType, setAssessmentType] = useState<"standard" | "online_coding" | "paper_code" | "coding_hybrid">("standard");
+  const [assessmentType, setAssessmentType] = useState<"standard" | "online_coding" | "paper_code" | "coding_hybrid">(defaultAssessmentType);
 
   // Google Docs Import & Question Preview State
   const [googleDocsUrl, setGoogleDocsUrl] = useState("");
@@ -186,7 +189,7 @@ const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
     setMaxTabSwitches(3);
     setMaxFullScreenExits(3);
     setDispatchPolicy("manual");
-    setAssessmentType("standard");
+    setAssessmentType(defaultAssessmentType);
   };
 
   const cleanCellValue = (val: any): string => {
@@ -875,12 +878,24 @@ const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
       open={open}
       onOpenChange={(v) => {
         setOpen(v);
-        if (!v) resetForm();
+        if (v) {
+          setAssessmentType(defaultAssessmentType);
+        } else {
+          resetForm();
+        }
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" className="bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow-sm">
-          <Plus className="mr-1.5 h-4 w-4" /> Create Exam
+        <Button
+          size="sm"
+          className={`text-white font-semibold shadow-sm ${
+            mode === "paper_code"
+              ? "bg-purple-600 hover:bg-purple-700"
+              : "bg-blue-600 hover:bg-blue-700"
+          }`}
+        >
+          <Plus className="mr-1.5 h-4 w-4" />{" "}
+          {buttonLabel || (mode === "paper_code" ? "Create Paper Code" : "Create Exam")}
         </Button>
       </DialogTrigger>
 
@@ -900,7 +915,13 @@ const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
           </div>
         )}
         <DialogHeader className="border-b border-slate-100 pb-4 mb-4 shrink-0">
-          <DialogTitle className="text-xl font-bold text-slate-900">Create Placement Assessment</DialogTitle>
+          <DialogTitle className="text-xl font-bold text-slate-900">
+            {mode === "paper_code"
+              ? "Create Paper Code Question Paper"
+              : mode === "standard"
+                ? "Create Standard Online Assessment"
+                : "Create Placement Assessment"}
+          </DialogTitle>
         </DialogHeader>
 
         <div
@@ -908,65 +929,93 @@ const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
         >
 
 
-          {/* Card 1: Assessment Format Selector (3 Divisions) */}
-          <div className="p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2 text-left">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">1. Assessment Format (3 Divisions)</h3>
-              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border bg-blue-50 text-blue-800 border-blue-200">
-                Selected: {assessmentType === "standard" ? "Standard Online" : assessmentType === "online_coding" ? "Online Coding Platform" : "Paper Code (Hybrid)"}
+          {/* Card 1: Assessment Format */}
+          {mode ? (
+            <div
+              className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-left ${
+                mode === "paper_code"
+                  ? "bg-purple-50/70 border-purple-200 text-purple-950"
+                  : "bg-blue-50/70 border-blue-200 text-blue-950"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                {mode === "paper_code" ? (
+                  <FileSpreadsheet className="h-4 w-4 text-purple-600 shrink-0" />
+                ) : (
+                  <FileText className="h-4 w-4 text-blue-600 shrink-0" />
+                )}
+                <div>
+                  <div className="text-xs font-black uppercase tracking-wider">
+                    {mode === "paper_code" ? "Paper Code (Panel Share)" : "Standard Online Assessment"}
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    {mode === "paper_code"
+                      ? "Share Set A/B/C/D question papers inside the secure panel (closes on timer/admin)."
+                      : "MCQ, MSQ, FIB, Numerical & Descriptive Excel question bank."}
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`text-[10px] font-bold px-2.5 py-1 rounded-full border self-start sm:self-center shrink-0 ${
+                  mode === "paper_code"
+                    ? "bg-white text-purple-800 border-purple-200"
+                    : "bg-white text-blue-800 border-blue-200"
+                }`}
+              >
+                {mode === "paper_code" ? "Set-Based Paper Mode" : "Standard Exam Mode"}
               </span>
             </div>
+          ) : (
+            <div className="p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2.5 text-left">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">1. Assessment Format (2 Divisions)</h3>
+                <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border bg-blue-50 text-blue-800 border-blue-200">
+                  Selected: {assessmentType === "standard" ? "Standard Online" : "Paper Code (Panel Share)"}
+                </span>
+              </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => setAssessmentType("standard")}
-                className={`p-3.5 rounded-xl border-2 text-left transition-all ${
-                  assessmentType === "standard"
-                    ? "bg-blue-50/70 border-blue-600 text-blue-950 font-bold shadow-md ring-2 ring-blue-500/20"
-                    : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-black text-blue-900">Standard Online</span>
-                  <FileText className="h-4 w-4 text-blue-600 shrink-0" />
-                </div>
-                <div className="text-[10px] text-slate-500 leading-normal">MCQ, MSQ, FIB, Numerical & Descriptive Excel question bank.</div>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType("standard")}
+                  className={`p-3.5 rounded-xl border-2 text-left transition-all ${
+                    assessmentType === "standard"
+                      ? "bg-blue-50/70 border-blue-600 text-blue-950 font-bold shadow-md ring-2 ring-blue-500/20"
+                      : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-black text-blue-900">Standard Online</span>
+                    <FileText className="h-4 w-4 text-blue-600 shrink-0" />
+                  </div>
+                  <div className="text-[10px] text-slate-500 leading-normal">MCQ, MSQ, FIB, Numerical &amp; Descriptive Excel question bank.</div>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setAssessmentType("online_coding")}
-                className={`p-3.5 rounded-xl border-2 text-left transition-all ${
-                  assessmentType === "online_coding"
-                    ? "bg-emerald-50/70 border-emerald-600 text-emerald-950 font-bold shadow-md ring-2 ring-emerald-500/20"
-                    : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-black text-emerald-900">Online Coding</span>
-                  <Code2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                </div>
-                <div className="text-[10px] text-slate-500 leading-normal">Browser IDE Runner & Open/Hidden Test Cases evaluation.</div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType("paper_code")}
+                  className={`p-3.5 rounded-xl border-2 text-left transition-all ${
+                    assessmentType === "paper_code" || assessmentType === "coding_hybrid"
+                      ? "bg-purple-50/70 border-purple-600 text-purple-950 font-bold shadow-md ring-2 ring-purple-500/20"
+                      : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-black text-purple-900">Paper Code (Panel Share)</span>
+                    <FileSpreadsheet className="h-4 w-4 text-purple-600 shrink-0" />
+                  </div>
+                  <div className="text-[10px] text-slate-500 leading-normal">Share Set A/B/C/D question papers in secure panel (closes on timer/admin).</div>
+                </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setAssessmentType("paper_code")}
-                className={`p-3.5 rounded-xl border-2 text-left transition-all ${
-                  assessmentType === "paper_code" || assessmentType === "coding_hybrid"
-                    ? "bg-purple-50/70 border-purple-600 text-purple-950 font-bold shadow-md ring-2 ring-purple-500/20"
-                    : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-black text-purple-900">Paper Code (Hybrid)</span>
-                  <FileSpreadsheet className="h-4 w-4 text-purple-600 shrink-0" />
-                </div>
-                <div className="text-[10px] text-slate-500 leading-normal">Set A/B/C/D Paper Writing & Local IDE Compiler workflow.</div>
-              </button>
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900">
+                <Code2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                <span>
+                  For <strong>Online Coding Exams</strong> with the built-in Java compiler &amp; LeetCode import, use <strong>1. Question Paper Making &rarr; Coding Question Bank</strong> in the sidebar.
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Card 2: Basic Information & Scheduling */}
           <div className="p-4 bg-slate-50 border border-slate-200/60 rounded-xl space-y-3 text-left">
@@ -1677,35 +1726,6 @@ const CreateExamDialog = ({ onExamCreated }: CreateExamDialogProps) => {
                             Remove Set
                           </button>
                         )}
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <Label className="text-[10px] font-bold text-slate-600 block">Paper Logic Max Marks</Label>
-                          <Input
-                            type="number"
-                            value={s.paperMaxMarks}
-                            onChange={(e) => {
-                              const updated = [...questionSets];
-                              updated[idx].paperMaxMarks = parseInt(e.target.value) || 0;
-                              setQuestionSets(updated);
-                            }}
-                            className="h-8 text-xs bg-slate-50 font-bold"
-                          />
-                        </div>
-                        <div>
-                          <Label className="text-[10px] font-bold text-slate-600 block">Execution Output Max Marks</Label>
-                          <Input
-                            type="number"
-                            value={s.executionMaxMarks}
-                            onChange={(e) => {
-                              const updated = [...questionSets];
-                              updated[idx].executionMaxMarks = parseInt(e.target.value) || 0;
-                              setQuestionSets(updated);
-                            }}
-                            className="h-8 text-xs bg-slate-50 font-bold"
-                          />
-                        </div>
                       </div>
 
                       {/* GOOGLE DRIVE QUESTION PAPER URL */}
