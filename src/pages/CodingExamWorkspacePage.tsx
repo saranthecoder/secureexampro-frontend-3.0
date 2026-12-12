@@ -5,13 +5,25 @@ import CodingCompilerWorkspace from "@/components/coding/CodingCompilerWorkspace
 import { codingApi, ensureStudentCodingToken, getCodingToken } from "@/services/codingApi";
 import { CodingExamWorkspacePayload } from "@/types/coding";
 import { Button } from "@/components/ui/button";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, RotateCcw, Shield } from "lucide-react";
 
 const CodingExamWorkspacePage = () => {
   const { examId } = useParams<{ examId: string }>();
   const navigate = useNavigate();
 
+  const storedRole = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("user") || "{}")?.role || "";
+    } catch {
+      return "";
+    }
+  })();
+  const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
+  const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
+  const backHomeLabel = isQaAdmin ? "Back to Admin Panel" : "Back to Student Dashboard";
+
   const [loading, setLoading] = useState(true);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [concurrentConflict, setConcurrentConflict] = useState(false);
   const [workspace, setWorkspace] = useState<CodingExamWorkspacePayload | null>(null);
@@ -41,6 +53,19 @@ const CodingExamWorkspacePage = () => {
     }
   };
 
+  const handleResetAndRetry = async () => {
+    if (!examId) return;
+    setResetting(true);
+    try {
+      await codingApi.resetTestAttempt(examId);
+      await loadWorkspace(true);
+    } catch (err: any) {
+      setError(err?.response?.data?.message || "Failed to reset test attempt.");
+    } finally {
+      setResetting(false);
+    }
+  };
+
   useEffect(() => {
     loadWorkspace(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -62,8 +87,8 @@ const CodingExamWorkspacePage = () => {
           <Button onClick={() => loadWorkspace(true)} className="bg-emerald-600 hover:bg-emerald-500">
             Resume Session Here
           </Button>
-          <Button variant="outline" onClick={() => navigate("/student")} className="border-slate-700 text-slate-200 hover:bg-slate-800">
-            Back to Student Dashboard
+          <Button variant="outline" onClick={() => navigate(backHomePath)} className="border-slate-700 text-slate-200 hover:bg-slate-800">
+            {backHomeLabel}
           </Button>
         </div>
       </div>
@@ -76,18 +101,60 @@ const CodingExamWorkspacePage = () => {
         <AlertTriangle className="h-12 w-12 text-amber-400" />
         <h2 className="text-xl font-bold">Cannot Open Coding Workspace</h2>
         <p className="text-sm text-slate-400 max-w-md">{error || "Workspace unavailable."}</p>
-        <Button onClick={() => navigate("/student")} className="bg-blue-600 hover:bg-blue-500">
-          Back to Student Dashboard
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {isQaAdmin && (
+            <Button
+              onClick={handleResetAndRetry}
+              disabled={resetting}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
+            >
+              <RotateCcw className={`h-4 w-4 ${resetting ? "animate-spin" : ""}`} />
+              {resetting ? "Resetting..." : "Reset My Test Attempt & Start Fresh"}
+            </Button>
+          )}
+          <Button onClick={() => navigate(backHomePath)} className="bg-blue-600 hover:bg-blue-500">
+            {backHomeLabel}
+          </Button>
+        </div>
       </div>
     );
   }
 
   return (
-    <CodingCompilerWorkspace
-      workspace={workspace}
-      onAttemptFinished={() => navigate("/student")}
-    />
+    <div className="min-h-screen flex flex-col">
+      {isQaAdmin && (
+        <div className="bg-indigo-700 text-white px-4 py-1.5 text-xs font-semibold flex items-center justify-between gap-2 shrink-0 z-50">
+          <span className="flex items-center gap-1.5">
+            <Shield className="h-3.5 w-3.5 text-amber-300" />
+            Admin QA Test Mode — Live Student Coding Workspace
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={resetting}
+              onClick={handleResetAndRetry}
+              className="h-6 px-2.5 text-[11px] font-bold text-white hover:bg-indigo-600 gap-1"
+            >
+              <RotateCcw className={`h-3 w-3 ${resetting ? "animate-spin" : ""}`} /> Reset Test
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => navigate(backHomePath)}
+              className="h-6 px-2.5 bg-white text-indigo-800 hover:bg-indigo-50 text-[11px] font-extrabold rounded"
+            >
+              Exit to Admin Panel
+            </Button>
+          </div>
+        </div>
+      )}
+      <div className="flex-1 min-h-0">
+        <CodingCompilerWorkspace
+          workspace={workspace}
+          onAttemptFinished={() => navigate(backHomePath)}
+        />
+      </div>
+    </div>
   );
 };
 

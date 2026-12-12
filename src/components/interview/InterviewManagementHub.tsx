@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Mic,
   Plus,
@@ -18,6 +19,7 @@ import {
   CheckCircle2,
   Clock,
   BookOpen,
+  Play,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,6 +44,7 @@ import Swal from "sweetalert2";
 type HubTab = "templates" | "questions" | "categories" | "analytics";
 
 export const InterviewManagementHub: React.FC = () => {
+  const navigate = useNavigate();
   const [hasToken, setHasToken] = useState(!!getCodingToken());
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
@@ -521,6 +524,15 @@ export const InterviewManagementHub: React.FC = () => {
                         </td>
                         <td className="px-4 py-3.5 text-right">
                           <div className="inline-flex flex-wrap gap-1.5 justify-end">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => navigate(`/interview/${tpl._id}`)}
+                              className="h-8 px-2 text-xs font-semibold text-emerald-700 border-emerald-200 bg-emerald-50 hover:bg-emerald-100"
+                              title="Test Saru AI Interview as a Student"
+                            >
+                              <Play className="h-3.5 w-3.5 mr-1 fill-current" /> Test
+                            </Button>
                             <Button
                               size="sm"
                               variant="outline"

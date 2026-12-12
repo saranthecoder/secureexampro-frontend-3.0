@@ -12,6 +12,10 @@ import {
   Play,
   Send,
   Ban,
+  Lock,
+  Unlock,
+  Code2,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -44,6 +48,9 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
   const [loading, setLoading] = useState(false);
   const [snapshot, setSnapshot] = useState<CodingLiveMonitorPayload | null>(null);
   const [actingId, setActingId] = useState<string | null>(null);
+  const [inspectingCandidate, setInspectingCandidate] = useState<CodingLiveMonitorCandidate | null>(null);
+  const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
+  const [bulkUpdating, setBulkUpdating] = useState(false);
 
   useEffect(() => {
     if (!selectedExamId && exams.length > 0) {
@@ -57,6 +64,12 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
     try {
       const data = await codingApi.getLiveExamMonitor(selectedExamId);
       setSnapshot(data);
+      const validActiveSet = new Set(
+        (data?.candidates || [])
+          .filter((c) => c.status === "in_progress" && c.attemptId)
+          .map((c) => String(c.attemptId))
+      );
+      setSelectedAttemptIds((prev) => prev.filter((id) => validActiveSet.has(id)));
     } catch (err: any) {
       console.error("Live monitor fetch error:", err);
     } finally {
@@ -76,10 +89,10 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
 
   const handleProctorAction = async (
     cand: CodingLiveMonitorCandidate,
-    action: "force_submit" | "terminate" | "clear_flag"
+    action: "force_submit" | "terminate" | "clear_flag" | "unlock_submit" | "lock_submit"
   ) => {
     if (!cand.attemptId) return;
-    if (action !== "clear_flag") {
+    if (action === "force_submit" || action === "terminate") {
       const label = action === "force_submit" ? "Force Submit Attempt" : "Terminate Attempt";
       const confirm = await Swal.fire({
         title: `${label}?`,
@@ -95,11 +108,68 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
     setActingId(cand.attemptId);
     try {
       await codingApi.executeProctorAction(cand.attemptId, { action });
+      if (inspectingCandidate?.attemptId === cand.attemptId && (action === "unlock_submit" || action === "lock_submit")) {
+        setInspectingCandidate((prev) =>
+          prev ? { ...prev, submitUnlocked: action === "unlock_submit" } : null
+        );
+      }
       await fetchMonitor();
     } catch (err: any) {
       Swal.fire("Action Failed", err?.response?.data?.message || "Could not update candidate attempt.", "error");
     } finally {
       setActingId(null);
+    }
+  };
+
+  const activeCandidates = (snapshot?.candidates || []).filter(
+    (c) => c.status === "in_progress" && Boolean(c.attemptId)
+  );
+  const activeAttemptIds = activeCandidates.map((c) => String(c.attemptId));
+  const pendingLockAttemptIds = activeCandidates
+    .filter((c) => !c.submitUnlocked)
+    .map((c) => String(c.attemptId));
+  const allActiveSelected =
+    activeAttemptIds.length > 0 && activeAttemptIds.every((id) => selectedAttemptIds.includes(id));
+
+  const toggleSelectAllActive = () => {
+    if (allActiveSelected) {
+      setSelectedAttemptIds([]);
+    } else {
+      setSelectedAttemptIds(activeAttemptIds);
+    }
+  };
+
+  const toggleSelectAttempt = (attemptId: string) => {
+    setSelectedAttemptIds((prev) =>
+      prev.includes(attemptId) ? prev.filter((id) => id !== attemptId) : [...prev, attemptId]
+    );
+  };
+
+  const handleBulkSubmitAccess = async (action: "unlock_submit" | "lock_submit") => {
+    if (!selectedExamId || selectedAttemptIds.length === 0) return;
+    setBulkUpdating(true);
+    try {
+      const res = await codingApi.bulkUpdateSubmitAccess(selectedExamId, {
+        attemptIds: selectedAttemptIds,
+        action,
+      });
+      await fetchMonitor();
+      setSelectedAttemptIds([]);
+      Swal.fire({
+        title: action === "unlock_submit" ? "Bulk Submit Activated" : "Bulk Submit Locked",
+        text: `${res.modifiedCount} student(s) updated.`,
+        icon: "success",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire(
+        "Bulk Action Failed",
+        err?.response?.data?.message || "Could not update submit access for selected students.",
+        "error"
+      );
+    } finally {
+      setBulkUpdating(false);
     }
   };
 
@@ -226,77 +296,212 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
               </div>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3 font-bold">Student</th>
-                    <th className="px-4 py-3 font-bold">Live Status</th>
-                    <th className="px-4 py-3 font-bold">Current Question</th>
-                    <th className="px-4 py-3 font-bold">Time Left</th>
-                    <th className="px-4 py-3 font-bold">Progress / Score</th>
-                    <th className="px-4 py-3 font-bold">Security Events</th>
-                    <th className="px-4 py-3 font-bold text-right">Proctor Controls</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {snapshot?.candidates.map((c, idx) => (
-                    <tr key={c.attemptId || c.candidateEmail || idx} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3">
-                        <div className="font-bold text-slate-900">{c.candidateName}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
-                          {c.registerId ? `${c.registerId} • ` : ""}
-                          {c.candidateEmail}
-                        </div>
-                      </td>
+            <>
+              {/* Bulk Multi-Select Submit Access Bar */}
+              {activeAttemptIds.length > 0 && (
+                <div className="px-4 py-2.5 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-700">
+                      Bulk Submit Access:
+                    </span>
+                    {pendingLockAttemptIds.length > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setSelectedAttemptIds(pendingLockAttemptIds)}
+                        className="h-7 text-[11px] font-bold border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                      >
+                        Select Locked Pending ({pendingLockAttemptIds.length})
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={toggleSelectAllActive}
+                      className="h-7 text-[11px] font-bold border-slate-300 bg-white text-slate-700"
+                    >
+                      {allActiveSelected ? "Unselect All" : `Select All Active (${activeAttemptIds.length})`}
+                    </Button>
+                    {selectedAttemptIds.length > 0 && (
+                      <span className="text-[11px] font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                        {selectedAttemptIds.length} selected
+                      </span>
+                    )}
+                  </div>
+
+                  {selectedAttemptIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={bulkUpdating}
+                        onClick={() => handleBulkSubmitAccess("unlock_submit")}
+                        className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1"
+                      >
+                        <Unlock className="h-3 w-3" /> Activate Submit ({selectedAttemptIds.length})
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={bulkUpdating}
+                        onClick={() => handleBulkSubmitAccess("lock_submit")}
+                        className="h-7 text-[11px] border-amber-300 text-amber-800 bg-white hover:bg-amber-50 font-bold gap-1"
+                      >
+                        <Lock className="h-3 w-3" /> Lock Submit ({selectedAttemptIds.length})
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={bulkUpdating}
+                        onClick={() => setSelectedAttemptIds([])}
+                        className="h-7 px-2 text-[11px] text-slate-500"
+                      >
+                        Clear
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="pl-4 pr-2 py-3 w-9">
+                        <input
+                          type="checkbox"
+                          checked={allActiveSelected}
+                          disabled={activeAttemptIds.length === 0}
+                          onChange={toggleSelectAllActive}
+                          aria-label="Select all active students"
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+                        />
+                      </th>
+                      <th className="px-4 py-3 font-bold">Student</th>
+                      <th className="px-4 py-3 font-bold">Live Status</th>
+                      <th className="px-4 py-3 font-bold">Current Question</th>
+                      <th className="px-4 py-3 font-bold">Time Left</th>
+                      <th className="px-4 py-3 font-bold">Progress / Score</th>
+                      <th className="px-4 py-3 font-bold">Submit Access</th>
+                      <th className="px-4 py-3 font-bold">Security Events</th>
+                      <th className="px-4 py-3 font-bold text-right">Proctor Controls</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {snapshot?.candidates.map((c, idx) => {
+                      const canSelect = c.status === "in_progress" && Boolean(c.attemptId);
+                      const isChecked = Boolean(c.attemptId && selectedAttemptIds.includes(String(c.attemptId)));
+
+                      return (
+                        <tr
+                          key={c.attemptId || c.candidateEmail || idx}
+                          className={`hover:bg-slate-50/70 ${isChecked ? "bg-emerald-50/40" : ""}`}
+                        >
+                          <td className="pl-4 pr-2 py-3">
+                            {canSelect ? (
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleSelectAttempt(String(c.attemptId))}
+                                aria-label={`Select ${c.candidateName}`}
+                                className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+                              />
+                            ) : (
+                              <span className="text-slate-300 text-[10px]">—</span>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-900">{c.candidateName}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {c.registerId ? `${c.registerId} • ` : ""}
+                              {c.candidateEmail}
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-3">
+                            {c.liveState === "online_active" ? (
+                              <Badge className="bg-emerald-100 text-emerald-800 text-[10px] gap-1">
+                                <Wifi className="h-3 w-3" /> Attending Live
+                              </Badge>
+                            ) : c.liveState === "idle_or_offline" ? (
+                              <Badge className="bg-amber-100 text-amber-800 text-[10px] gap-1">
+                                <WifiOff className="h-3 w-3" /> Idle / Disconnected
+                              </Badge>
+                            ) : c.liveState === "submitted" ? (
+                              <Badge className="bg-blue-100 text-blue-800 text-[10px] gap-1">
+                                <CheckCircle2 className="h-3 w-3" /> Submitted
+                              </Badge>
+                            ) : c.liveState === "terminated" ? (
+                              <Badge className="bg-red-100 text-red-800 text-[10px] gap-1">
+                                <Ban className="h-3 w-3" /> Terminated
+                              </Badge>
+                            ) : c.liveState === "expired" ? (
+                              <Badge className="bg-slate-200 text-slate-700 text-[10px]">Expired</Badge>
+                            ) : (
+                              <Badge className="bg-slate-100 text-slate-500 text-[10px]">Not Started</Badge>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 text-slate-700 font-medium max-w-[200px] truncate">
+                            {c.currentQuestionLabel}
+                          </td>
+
+                          <td className="px-4 py-3 font-mono font-bold text-slate-800">
+                            {c.liveState === "online_active" || c.liveState === "idle_or_offline" ? (
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-3 w-3 text-emerald-600" />
+                                {formatDurationSeconds(c.remainingSeconds)}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 font-mono">
+                            <span className="font-bold text-slate-900">
+                              {c.questionsSolved}/{c.totalQuestions} AC
+                            </span>
+                            <span className="text-slate-400"> • </span>
+                            <span className="text-indigo-700 font-bold">
+                              {c.totalScore}/{c.maxScore}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3">
+                            {c.status === "in_progress" ? (
+                              c.submitUnlocked ? (
+                                <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] gap-1">
+                                  <Unlock className="h-3 w-3" /> Submit Active
+                                </Badge>
+                              ) : (
+                                <Badge className="bg-amber-100 text-amber-800 border border-amber-200 text-[10px] gap-1">
+                                  <Lock className="h-3 w-3" /> Locked (Pending Check)
+                                </Badge>
+                              )
+                            ) : (
+                              <span className="text-[11px] text-slate-400">—</span>
+                            )}
+                          </td>
 
                       <td className="px-4 py-3">
-                        {c.liveState === "online_active" ? (
-                          <Badge className="bg-emerald-100 text-emerald-800 text-[10px] gap-1">
-                            <Wifi className="h-3 w-3" /> Attending Live
-                          </Badge>
-                        ) : c.liveState === "idle_or_offline" ? (
-                          <Badge className="bg-amber-100 text-amber-800 text-[10px] gap-1">
-                            <WifiOff className="h-3 w-3" /> Idle / Disconnected
-                          </Badge>
-                        ) : c.liveState === "submitted" ? (
-                          <Badge className="bg-blue-100 text-blue-800 text-[10px] gap-1">
-                            <CheckCircle2 className="h-3 w-3" /> Submitted
-                          </Badge>
-                        ) : c.liveState === "terminated" ? (
-                          <Badge className="bg-red-100 text-red-800 text-[10px] gap-1">
-                            <Ban className="h-3 w-3" /> Terminated
-                          </Badge>
-                        ) : c.liveState === "expired" ? (
-                          <Badge className="bg-slate-200 text-slate-700 text-[10px]">Expired</Badge>
+                        {c.status === "in_progress" ? (
+                          c.submitUnlocked ? (
+                            <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] gap-1">
+                              <Unlock className="h-3 w-3" /> Submit Active
+                            </Badge>
+                          ) : (
+                            <Badge className="bg-amber-100 text-amber-800 border border-amber-200 text-[10px] gap-1">
+                              <Lock className="h-3 w-3" /> Locked (Pending Check)
+                            </Badge>
+                          )
                         ) : (
-                          <Badge className="bg-slate-100 text-slate-500 text-[10px]">Not Started</Badge>
+                          <span className="text-[11px] text-slate-400">—</span>
                         )}
-                      </td>
-
-                      <td className="px-4 py-3 text-slate-700 font-medium max-w-[200px] truncate">
-                        {c.currentQuestionLabel}
-                      </td>
-
-                      <td className="px-4 py-3 font-mono font-bold text-slate-800">
-                        {c.liveState === "online_active" || c.liveState === "idle_or_offline" ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Clock className="h-3 w-3 text-emerald-600" />
-                            {formatDurationSeconds(c.remainingSeconds)}
-                          </span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 font-mono">
-                        <span className="font-bold text-slate-900">
-                          {c.questionsSolved}/{c.totalQuestions} AC
-                        </span>
-                        <span className="text-slate-400"> • </span>
-                        <span className="text-indigo-700 font-bold">
-                          {c.totalScore}/{c.maxScore}
-                        </span>
                       </td>
 
                       <td className="px-4 py-3">
@@ -336,6 +541,38 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                                   type="button"
                                   size="sm"
                                   variant="outline"
+                                  onClick={() => setInspectingCandidate(c)}
+                                  className="h-7 text-[10px] text-slate-700 border-slate-300 gap-1"
+                                  title="Inspect student's live draft code before activating submit"
+                                >
+                                  <Code2 className="h-3 w-3 text-indigo-600" /> Check Code ({c.draftCount ?? 0})
+                                </Button>
+                                {!c.submitUnlocked ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={actingId === c.attemptId}
+                                    onClick={() => handleProctorAction(c, "unlock_submit")}
+                                    className="h-7 text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1"
+                                  >
+                                    <Unlock className="h-3 w-3" /> Activate Submit
+                                  </Button>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={actingId === c.attemptId}
+                                    onClick={() => handleProctorAction(c, "lock_submit")}
+                                    className="h-7 text-[10px] text-amber-700 border-amber-300 gap-1"
+                                  >
+                                    <Lock className="h-3 w-3" /> Lock Submit
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
                                   disabled={actingId === c.attemptId}
                                   onClick={() => handleProctorAction(c, "force_submit")}
                                   className="h-7 text-[10px] text-blue-700 border-blue-200 gap-1"
@@ -358,14 +595,88 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                           <span className="text-[11px] text-slate-400">—</span>
                         )}
                       </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </tr>
+                    );
+                  })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>
+      {/* Student Draft Code Inspection Modal before Activating Submit */}
+      {inspectingCandidate && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  Live Code Check: {inspectingCandidate.candidateName}
+                </h3>
+                <p className="text-[11px] font-mono text-slate-500">
+                  {inspectingCandidate.registerId ? `${inspectingCandidate.registerId} • ` : ""}
+                  {inspectingCandidate.candidateEmail}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {!inspectingCandidate.submitUnlocked ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={actingId === inspectingCandidate.attemptId}
+                    onClick={() => handleProctorAction(inspectingCandidate, "unlock_submit")}
+                    className="h-8 text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1.5"
+                  >
+                    <Unlock className="h-3.5 w-3.5" /> Activate Submit Button
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={actingId === inspectingCandidate.attemptId}
+                    onClick={() => handleProctorAction(inspectingCandidate, "lock_submit")}
+                    className="h-8 text-xs text-amber-700 border-amber-300 font-bold gap-1.5"
+                  >
+                    <Lock className="h-3.5 w-3.5" /> Lock Submit Button
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInspectingCandidate(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {(!inspectingCandidate.drafts || inspectingCandidate.drafts.length === 0) ? (
+                <div className="p-8 text-center text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl">
+                  This candidate has not saved or run any code yet.
+                </div>
+              ) : (
+                inspectingCandidate.drafts.map((draft, dIdx) => (
+                  <div key={draft.questionId || dIdx} className="rounded-xl border border-slate-200 overflow-hidden">
+                    <div className="bg-slate-900 text-white px-4 py-2 flex items-center justify-between text-xs">
+                      <span className="font-bold">{draft.title}</span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {draft.language.toUpperCase()}
+                        {draft.updatedAt ? ` • Saved ${new Date(draft.updatedAt).toLocaleTimeString()}` : ""}
+                      </span>
+                    </div>
+                    <pre className="p-4 bg-[#0d1117] text-emerald-200 text-xs font-mono overflow-x-auto max-h-[300px] whitespace-pre-wrap">
+                      {draft.sourceCode?.trim() ? draft.sourceCode : "// (Empty editor — no code written yet)"}
+                    </pre>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

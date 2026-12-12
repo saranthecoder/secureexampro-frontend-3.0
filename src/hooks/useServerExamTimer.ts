@@ -9,6 +9,7 @@ interface UseServerExamTimerOptions {
   expiresAtIso: string;
   initialServerTimeIso?: string;
   initialRemainingSeconds?: number;
+  initialSubmitUnlocked?: boolean;
   onTimeUp: () => void;
   onServerAutoSubmitted?: (totalScore: number, maxScore: number) => void;
   onServerTerminated?: (reason: string) => void;
@@ -20,6 +21,7 @@ export const useServerExamTimer = ({
   expiresAtIso,
   initialServerTimeIso,
   initialRemainingSeconds,
+  initialSubmitUnlocked = false,
   onTimeUp,
   onServerAutoSubmitted,
   onServerTerminated,
@@ -63,6 +65,7 @@ export const useServerExamTimer = ({
     return Math.max(0, Math.floor((deadlineMs - computeServerNowMs()) / 1000));
   });
   const [isExpired, setIsExpired] = useState(false);
+  const [submitUnlocked, setSubmitUnlocked] = useState(Boolean(initialSubmitUnlocked));
   const [networkStatus, setNetworkStatus] = useState<NetworkHealth>(
     typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "online"
   );
@@ -85,6 +88,9 @@ export const useServerExamTimer = ({
         typeof performance !== "undefined" ? performance.now() : Date.now();
       setLastSyncedAt(new Date(serverMs));
       setNetworkStatus("online");
+      if (hb.submitUnlocked !== undefined) {
+        setSubmitUnlocked(Boolean(hb.submitUnlocked));
+      }
 
       if (hb.terminated || hb.status === "terminated") {
         setTimeLeft(0);
@@ -177,6 +183,7 @@ export const useServerExamTimer = ({
     isExpired,
     isLow: timeLeft <= 60,
     warningLevel,
+    submitUnlocked,
     networkStatus,
     setNetworkStatus,
     lastSyncedAt,

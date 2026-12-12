@@ -108,6 +108,7 @@ export interface CodingExamSettings {
   showHiddenPassCountOnly: boolean;
   autoSubmitOnTimeUp: boolean;
   autoDisqualifyOnMaxViolations: boolean;
+  requireAdminSubmitApproval?: boolean;
   outputComparison?: {
     mode: "standard" | "strict" | "ignore_whitespace" | "case_insensitive";
     ignoreTrailingSpaces: boolean;
@@ -210,6 +211,9 @@ export interface CodingExecutionResult {
   verdict: "OK" | "CE" | "TLE" | "MLE" | "RE" | "IE";
   statusDescription: string;
   stdout: string;
+  printedOutput?: string;
+  returnedOutput?: string;
+  hasReturnValue?: boolean;
   stderr: string;
   compileOutput: string;
   executionTimeMs: number;
@@ -276,6 +280,8 @@ export interface CodingHeartbeatPayload {
   terminated?: boolean;
   terminationReason?: string;
   autoSubmitted: boolean;
+  submitUnlocked?: boolean;
+  requireAdminSubmitApproval?: boolean;
   totalScore: number;
   maxScore: number;
   lastSavedAt?: string | null;
@@ -301,6 +307,8 @@ export interface CodingExamWorkspacePayload {
   expiresAt: string;
   serverTime?: string;
   remainingSeconds?: number;
+  submitUnlocked?: boolean;
+  requireAdminSubmitApproval?: boolean;
   lastActiveQuestionId?: string | null;
   lastSavedAt?: string | null;
   settings: CodingExamSettings | null;
@@ -515,6 +523,16 @@ export interface CodingLiveMonitorCandidate {
   tabSwitchCount: number;
   fullscreenExitCount: number;
   flaggedForReview: boolean;
+  submitUnlocked?: boolean;
+  submitUnlockedAt?: string | null;
+  draftCount?: number;
+  drafts?: Array<{
+    questionId: string;
+    title: string;
+    language: string;
+    sourceCode: string;
+    updatedAt?: string | null;
+  }>;
   kioskType: string;
   lastHeartbeatAt?: string | null;
   lastSavedAt?: string | null;

@@ -33,30 +33,22 @@ import {
 } from "lucide-react";
 import Editor from "@monaco-editor/react";
 import BASE_URL from "@/config/api";
-
-function getGoogleDriveEmbedUrl(url: string): string {
-  if (!url) return "";
-  let cleanUrl = url.trim();
-
-  // Convert Google Drive & Docs links (/view, /edit, etc.) to /preview for embedded iframe viewing
-  if (cleanUrl.includes("drive.google.com/file/d/")) {
-    cleanUrl = cleanUrl.replace(/\/view(\?.*)?$/, "/preview").replace(/\/edit(\?.*)?$/, "/preview");
-    if (!cleanUrl.endsWith("/preview")) {
-      cleanUrl = cleanUrl.split("?")[0] + "/preview";
-    }
-  } else if (cleanUrl.includes("docs.google.com/document/d/")) {
-    cleanUrl = cleanUrl.replace(/\/edit(\?.*)?$/, "/preview").replace(/\/view(\?.*)?$/, "/preview");
-    if (!cleanUrl.endsWith("/preview")) {
-      cleanUrl = cleanUrl.split("?")[0] + "/preview";
-    }
-  }
-
-  return cleanUrl;
-}
+import SecurePaperViewer from "@/components/SecurePaperViewer";
 
 const ExamPage = () => {
   const { code } = useParams<{ code: string }>();
   const navigate = useNavigate();
+
+  const storedRole = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("user") || "{}")?.role || "";
+    } catch {
+      return "";
+    }
+  })();
+  const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
+  const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
+  const backHomeLabel = isQaAdmin ? "Back to Admin Panel" : "Back to Dashboard";
 
   const [exam, setExam] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -224,7 +216,7 @@ const ExamPage = () => {
           icon: "error",
           confirmButtonColor: "#3b82f6"
         });
-        navigate("/student");
+        navigate(backHomePath);
         return;
       }
 
@@ -360,7 +352,7 @@ const ExamPage = () => {
         icon: "error",
         confirmButtonColor: "#3b82f6"
       });
-      navigate("/student");
+      navigate(backHomePath);
     } finally {
       setLoading(false);
     }
@@ -1497,9 +1489,9 @@ const ExamPage = () => {
 
           <Button
             className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold h-12 text-sm shadow-md transition-all rounded-xl"
-            onClick={() => navigate("/student")}
+            onClick={() => navigate(backHomePath)}
           >
-            Return to Dashboard
+            {isQaAdmin ? "Return to Admin Panel" : "Return to Dashboard"}
           </Button>
         </div>
       </div>
@@ -1512,7 +1504,7 @@ const ExamPage = () => {
         <div className="text-center">
           <AlertTriangle className="mx-auto mb-4 h-12 w-12 text-warning" />
           <h2 className="mb-2 text-2xl font-bold">Exam Not Found</h2>
-          <Button onClick={() => navigate("/student")}>Go Back</Button>
+          <Button onClick={() => navigate(backHomePath)}>Go Back</Button>
         </div>
       </div>
     );
@@ -1561,8 +1553,8 @@ const ExamPage = () => {
             </div>
           </div>
 
-          <Button onClick={() => navigate("/student")}>
-            Back to Dashboard
+          <Button onClick={() => navigate(backHomePath)}>
+            {backHomeLabel}
           </Button>
         </div>
       </div>
@@ -1788,9 +1780,9 @@ const ExamPage = () => {
                 <Button
                   variant="outline"
                   className="flex-1 text-xs"
-                  onClick={() => navigate("/student")}
+                  onClick={() => navigate(backHomePath)}
                 >
-                  Exit Portal
+                  {isQaAdmin ? "Back to Admin" : "Exit Portal"}
                 </Button>
                 <Button
                   className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
@@ -3075,7 +3067,7 @@ const ExamPage = () => {
                     </div>
                   </div>
 
-                  {/* GOOGLE DRIVE EMBEDDED QUESTION PAPER PDF PREVIEW */}
+                  {/* SECURE NON-CLICKABLE QUESTION PAPER PDF VIEWER (ZOOM + SCROLL + INTERNAL LOADER) */}
                   {currentSetObj?.driveUrl ? (
                     <div className="space-y-2 pt-1">
                       <div className="flex items-center justify-between border-b border-slate-800 pb-2">
@@ -3087,34 +3079,11 @@ const ExamPage = () => {
                           Secure Document View Active
                         </span>
                       </div>
-                      <div className="w-full h-[700px] rounded-xl border border-slate-800 bg-slate-950 overflow-hidden shadow-inner relative group">
-                        {/* TOP-RIGHT OVERLAY: Blocks Google Drive Pop-out button */}
-                        <div
-                          className="absolute top-0 right-0 w-20 h-16 z-20 cursor-not-allowed"
-                          title="External pop-out disabled for exam security"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                          }}
-                        />
-
-                        {/* BOTTOM-CENTER OVERLAY: Blocks floating zoom / page jump bar */}
-                        <div
-                          className="absolute bottom-0 left-1/2 -translate-x-1/2 w-80 h-14 z-20 cursor-not-allowed"
-                          title="Zoom / page jump controls disabled"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                          }}
-                        />
-
-                        <iframe
-                          src={getGoogleDriveEmbedUrl(currentSetObj.driveUrl)}
-                          className="w-full h-full border-0"
-                          title={`Question Paper ${assignedSet || currentSetObj?.setName}`}
-                          allow="autoplay"
-                        />
-                      </div>
+                      <SecurePaperViewer
+                        examCode={exam.examCode}
+                        setName={assignedSet || currentSetObj?.setName || "Set A"}
+                        driveUrl={currentSetObj.driveUrl}
+                      />
                     </div>
                   ) : currentSetObj?.problems?.length > 0 || currentSetObj?.problemStatement ? (
                     <div className="space-y-4 pt-1">

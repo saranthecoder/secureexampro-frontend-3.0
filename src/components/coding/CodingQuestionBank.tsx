@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Code2,
   Plus,
@@ -20,6 +21,8 @@ import {
   Activity,
   Copy,
   Trash2,
+  Play,
+  Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,7 +43,15 @@ import CodingSecurityDashboardModal from "./CodingSecurityDashboardModal";
 import CodingLiveMonitor from "./CodingLiveMonitor";
 import Swal from "sweetalert2";
 
+const toLocalDateTimeInput = (value?: string | Date | number) => {
+  const d = value !== undefined ? new Date(value) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
 export const CodingQuestionBank: React.FC = () => {
+  const navigate = useNavigate();
   const [hasToken, setHasToken] = useState(!!getCodingToken());
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
@@ -74,7 +85,16 @@ export const CodingQuestionBank: React.FC = () => {
   const [newExamCode, setNewExamCode] = useState("");
   const [newExamDuration, setNewExamDuration] = useState(90);
   const [newExamQuestionsPerCandidate, setNewExamQuestionsPerCandidate] = useState(0);
+  const [newExamStartTime, setNewExamStartTime] = useState(() => toLocalDateTimeInput(Date.now()));
+  const [newExamEndTime, setNewExamEndTime] = useState(() =>
+    toLocalDateTimeInput(Date.now() + 2 * 60 * 60 * 1000)
+  );
   const [creatingExam, setCreatingExam] = useState(false);
+  const [showEditTiming, setShowEditTiming] = useState(false);
+  const [editExamDuration, setEditExamDuration] = useState(90);
+  const [editExamStartTime, setEditExamStartTime] = useState("");
+  const [editExamEndTime, setEditExamEndTime] = useState("");
+  const [savingTiming, setSavingTiming] = useState(false);
   const [examQuestionsPerCandidate, setExamQuestionsPerCandidate] = useState(0);
   const [savingExamDrawCount, setSavingExamDrawCount] = useState(false);
 
@@ -225,6 +245,28 @@ export const CodingQuestionBank: React.FC = () => {
     });
   }, [questions, showArchived, difficultyFilter, topicFilter, searchTerm]);
 
+  const selectableQuestions = useMemo(
+    () => filteredQuestions.filter((q) => !q.isArchived),
+    [filteredQuestions]
+  );
+
+  const allSelectableSelected = useMemo(
+    () =>
+      selectableQuestions.length > 0 &&
+      selectableQuestions.every((q) => selectedQuestionIds.includes(q._id)),
+    [selectableQuestions, selectedQuestionIds]
+  );
+
+  const handleToggleSelectAllQuestions = () => {
+    if (selectableQuestions.length === 0) return;
+    const visibleIds = selectableQuestions.map((q) => q._id);
+    if (allSelectableSelected) {
+      setSelectedQuestionIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedQuestionIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  };
+
   const handleOpenPreview = async (q: CodingQuestionItem) => {
     try {
       const res = await codingApi.getAdminQuestionDetails(q._id);
@@ -361,22 +403,34 @@ export const CodingQuestionBank: React.FC = () => {
       );
       return;
     }
+    const startMs = newExamStartTime ? new Date(newExamStartTime).getTime() : Date.now();
+    const endMs = newExamEndTime ? new Date(newExamEndTime).getTime() : startMs + 2 * 60 * 60 * 1000;
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+      Swal.fire(
+        "Invalid Exam Window",
+        "End date & time must be strictly after Start date & time.",
+        "warning"
+      );
+      return;
+    }
+
     setCreatingExam(true);
     try {
-      const now = Date.now();
       const res = await codingApi.createAdminExam({
         title: newExamTitle.trim(),
         examCode: newExamCode.trim().toUpperCase(),
         durationMinutes: Number(newExamDuration) || 90,
         questionsPerCandidate: Math.max(0, Number(newExamQuestionsPerCandidate) || 0),
-        startTime: new Date(now).toISOString(),
-        endTime: new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        startTime: new Date(startMs).toISOString(),
+        endTime: new Date(endMs).toISOString(),
         status: "published",
       });
       setTargetExamId(res.exam._id);
       setNewExamTitle("");
       setNewExamCode("");
       setNewExamQuestionsPerCandidate(0);
+      setNewExamStartTime(toLocalDateTimeInput(Date.now()));
+      setNewExamEndTime(toLocalDateTimeInput(Date.now() + 2 * 60 * 60 * 1000));
       setShowCreateExam(false);
       await loadData();
       Swal.fire("Coding Exam Created", `${res.exam.title} (${res.exam.examCode}) is ready for question assignment.`, "success");
@@ -384,6 +438,32 @@ export const CodingQuestionBank: React.FC = () => {
       Swal.fire("Error", err?.response?.data?.message || "Failed to create coding exam.", "error");
     } finally {
       setCreatingExam(false);
+    }
+  };
+
+  const handleSaveExamTiming = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!targetExamId || !selectedExam) return;
+    const startMs = new Date(editExamStartTime).getTime();
+    const endMs = new Date(editExamEndTime).getTime();
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+      Swal.fire("Invalid Exam Timing", "End time must be after Start time.", "warning");
+      return;
+    }
+    setSavingTiming(true);
+    try {
+      await codingApi.updateAdminExam(targetExamId, {
+        durationMinutes: Math.max(1, Number(editExamDuration) || 90),
+        startTime: new Date(startMs).toISOString(),
+        endTime: new Date(endMs).toISOString(),
+      });
+      setShowEditTiming(false);
+      await loadData();
+      Swal.fire("Schedule Updated", `${selectedExam.examCode} start/end timing saved.`, "success");
+    } catch (err: any) {
+      Swal.fire("Update Failed", err?.response?.data?.message || "Unable to update exam timing.", "error");
+    } finally {
+      setSavingTiming(false);
     }
   };
 
@@ -501,6 +581,13 @@ export const CodingQuestionBank: React.FC = () => {
 
   useEffect(() => {
     setExamQuestionsPerCandidate(Number(selectedExam?.questionsPerCandidate ?? 0));
+    if (selectedExam) {
+      setEditExamDuration(Number(selectedExam.durationMinutes || 90));
+      setEditExamStartTime(toLocalDateTimeInput(selectedExam.startTime));
+      setEditExamEndTime(toLocalDateTimeInput(selectedExam.endTime));
+    } else {
+      setShowEditTiming(false);
+    }
   }, [selectedExam]);
 
   const handleSaveRandomQuestionCount = async () => {
@@ -690,8 +777,8 @@ export const CodingQuestionBank: React.FC = () => {
             <CardTitle className="text-sm font-bold text-slate-900">Create Coding Examination</CardTitle>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleCreateCodingExam} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-              <div>
+            <form onSubmit={handleCreateCodingExam} className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+              <div className="md:col-span-2">
                 <Label className="text-xs font-bold">Exam Title</Label>
                 <Input value={newExamTitle} onChange={(e) => setNewExamTitle(e.target.value)} placeholder="Java SDE-1 Drive" required className="bg-white text-xs h-9" />
               </div>
@@ -700,10 +787,10 @@ export const CodingQuestionBank: React.FC = () => {
                 <Input value={newExamCode} onChange={(e) => setNewExamCode(e.target.value.toUpperCase())} placeholder="JAVA2026" required className="bg-white text-xs h-9 font-mono" />
               </div>
               <div>
-                <Label className="text-xs font-bold">Duration (Minutes)</Label>
+                <Label className="text-xs font-bold">Duration (Mins)</Label>
                 <Input type="number" min={10} value={newExamDuration} onChange={(e) => setNewExamDuration(Number(e.target.value))} className="bg-white text-xs h-9" />
               </div>
-              <div>
+              <div className="md:col-span-2">
                 <Label className="text-xs font-bold" title="0 = assign all questions in pool">
                   Random Qs / Student (0 = All)
                 </Label>
@@ -717,9 +804,31 @@ export const CodingQuestionBank: React.FC = () => {
                   className="bg-white text-xs h-9"
                 />
               </div>
-              <Button type="submit" disabled={creatingExam} className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold h-9">
-                {creatingExam ? "Creating..." : "Create & Publish Exam"}
-              </Button>
+              <div className="md:col-span-2">
+                <Label className="text-xs font-bold">Start Date &amp; Time</Label>
+                <Input
+                  type="datetime-local"
+                  value={newExamStartTime}
+                  onChange={(e) => setNewExamStartTime(e.target.value)}
+                  required
+                  className="bg-white text-xs h-9"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <Label className="text-xs font-bold">End Date &amp; Time</Label>
+                <Input
+                  type="datetime-local"
+                  value={newExamEndTime}
+                  onChange={(e) => setNewExamEndTime(e.target.value)}
+                  required
+                  className="bg-white text-xs h-9"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <Button type="submit" disabled={creatingExam} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold h-9">
+                  {creatingExam ? "Creating..." : "Create & Publish Exam"}
+                </Button>
+              </div>
             </form>
           </CardContent>
         </Card>
@@ -752,19 +861,101 @@ export const CodingQuestionBank: React.FC = () => {
                 ))}
               </select>
               {selectedExam && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={handleDeleteExam}
-                  title={`Delete ${selectedExam.examCode}`}
-                  className="h-8 px-2 text-xs font-bold text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 gap-1"
-                >
-                  <Trash2 className="h-3 w-3" /> Delete
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowEditTiming((v) => !v)}
+                    title="Edit Exam Start Time, End Time, and Duration"
+                    className="h-8 px-2 text-xs font-bold text-indigo-700 border-indigo-200 hover:bg-indigo-50 gap-1"
+                  >
+                    <Clock className="h-3 w-3" /> {showEditTiming ? "Close Timing" : "Edit Timing"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleDeleteExam}
+                    title={`Delete ${selectedExam.examCode}`}
+                    className="h-8 px-2 text-xs font-bold text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700 gap-1"
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete
+                  </Button>
+                </>
               )}
             </div>
           </div>
+
+          {selectedExam && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1 font-bold text-slate-700">
+                  <Clock className="h-3.5 w-3.5 text-indigo-600" /> Schedule:
+                </span>
+                <span>
+                  Start:{" "}
+                  <strong className="text-slate-900">
+                    {selectedExam.startTime ? new Date(selectedExam.startTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
+                  </strong>
+                </span>
+                <span>•</span>
+                <span>
+                  End:{" "}
+                  <strong className="text-slate-900">
+                    {selectedExam.endTime ? new Date(selectedExam.endTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
+                  </strong>
+                </span>
+                <span>•</span>
+                <span>
+                  Duration: <strong className="text-slate-900">{selectedExam.durationMinutes} mins</strong>
+                </span>
+              </div>
+              {showEditTiming && (
+                <form onSubmit={handleSaveExamTiming} className="w-full pt-2 mt-1 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                  <div>
+                    <Label className="text-[11px] font-bold">Start Date &amp; Time</Label>
+                    <Input
+                      type="datetime-local"
+                      value={editExamStartTime}
+                      onChange={(e) => setEditExamStartTime(e.target.value)}
+                      required
+                      className="h-8 text-xs bg-white"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] font-bold">End Date &amp; Time</Label>
+                    <Input
+                      type="datetime-local"
+                      value={editExamEndTime}
+                      onChange={(e) => setEditExamEndTime(e.target.value)}
+                      required
+                      className="h-8 text-xs bg-white"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[11px] font-bold">Duration (Minutes)</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      value={editExamDuration}
+                      onChange={(e) => setEditExamDuration(Math.max(1, Number(e.target.value) || 90))}
+                      required
+                      className="h-8 text-xs bg-white"
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={savingTiming}
+                    size="sm"
+                    className="h-8 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                  >
+                    {savingTiming ? "Saving..." : "Save Timing"}
+                  </Button>
+                </form>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
             {/* Step 1 */}
@@ -835,35 +1026,51 @@ export const CodingQuestionBank: React.FC = () => {
             {/* Step 3 */}
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 flex flex-col justify-between gap-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-black uppercase text-amber-700">3 • Share Code</span>
+                <span className="text-[10px] font-black uppercase text-amber-700">3 • Share &amp; Test</span>
                 <Badge className={assignedTotalForExam > 0 ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0" : "bg-slate-200 text-slate-700 text-[9px] px-1.5 py-0"}>
                   {assignedTotalForExam} Joined
                 </Badge>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={!selectedExam}
-                onClick={async () => {
-                  if (!selectedExam) return;
-                  try {
-                    await navigator.clipboard.writeText(selectedExam.examCode);
-                    Swal.fire({
-                      title: "Exam Code Copied",
-                      text: `Students join on Student Dashboard using code: ${selectedExam.examCode}`,
-                      icon: "success",
-                      timer: 1800,
-                      showConfirmButton: false,
-                    });
-                  } catch {
-                    Swal.fire("Share Exam Code", `Students join using code: ${selectedExam.examCode}`, "info");
-                  }
-                }}
-                className="h-8 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold gap-1.5"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                {selectedExam ? `Copy Code: ${selectedExam.examCode}` : "Select Exam First"}
-              </Button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!selectedExam}
+                  onClick={async () => {
+                    if (!selectedExam) return;
+                    try {
+                      await navigator.clipboard.writeText(selectedExam.examCode);
+                      Swal.fire({
+                        title: "Exam Code Copied",
+                        text: `Students join on Student Dashboard using code: ${selectedExam.examCode}`,
+                        icon: "success",
+                        timer: 1800,
+                        showConfirmButton: false,
+                      });
+                    } catch {
+                      Swal.fire("Share Exam Code", `Students join using code: ${selectedExam.examCode}`, "info");
+                    }
+                  }}
+                  className="h-8 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold gap-1 px-2"
+                >
+                  <Copy className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{selectedExam ? selectedExam.examCode : "Select"}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!selectedExam}
+                  onClick={() => {
+                    if (!selectedExam) return;
+                    navigate(`/coding-exam/${selectedExam._id}`);
+                  }}
+                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold gap-1 px-2"
+                  title="Launch this coding exam as a student to test compiler & workflow"
+                >
+                  <Play className="h-3 w-3 fill-current shrink-0" />
+                  <span>Test IDE</span>
+                </Button>
+              </div>
             </div>
 
             {/* Step 4 */}
@@ -936,7 +1143,7 @@ export const CodingQuestionBank: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 size="sm"
@@ -955,6 +1162,31 @@ export const CodingQuestionBank: React.FC = () => {
               >
                 Archived ({questions.filter((q) => q.isArchived).length})
               </Button>
+              {!showArchived && selectableQuestions.length > 0 && (
+                <label className="inline-flex items-center gap-2 h-8 px-2.5 rounded-md border border-blue-200 bg-blue-50/70 hover:bg-blue-100/70 cursor-pointer text-xs font-bold text-blue-800 select-none">
+                  <input
+                    type="checkbox"
+                    checked={allSelectableSelected}
+                    onChange={handleToggleSelectAllQuestions}
+                    className="h-4 w-4 rounded border-blue-300 text-blue-600"
+                  />
+                  <span>
+                    {allSelectableSelected ? "Deselect All" : "Select All"} ({selectableQuestions.length})
+                  </span>
+                </label>
+              )}
+              {selectedQuestionIds.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-md bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700">
+                  <span>{selectedQuestionIds.length} Selected</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedQuestionIds([])}
+                    className="text-red-600 hover:text-red-700 underline text-[11px]"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-2">

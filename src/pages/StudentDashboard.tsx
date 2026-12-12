@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -50,8 +50,18 @@ import Swal from "sweetalert2";
 const StudentDashboard = () => {
   const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const isQaAdmin = user?.role === "admin" || user?.role === "examiner";
+  const adminReturnPath = user?.role === "examiner" ? "/examiner" : "/coreadmin";
 
-  const [activeTab, setActiveTab] = useState<"reports" | "practice" | "interviews" | "join" | "profile">("reports");
+  const initialTabParam = searchParams.get("tab");
+  const [activeTab, setActiveTab] = useState<"reports" | "practice" | "interviews" | "join" | "profile">(
+    initialTabParam === "join" || initialTabParam === "interviews" || initialTabParam === "practice"
+      ? initialTabParam
+      : isQaAdmin
+        ? "join"
+        : "reports"
+  );
   const [examCode, setExamCode] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -686,6 +696,24 @@ const StudentDashboard = () => {
   return (
     <>
       <div className="min-h-screen bg-slate-50 font-sans flex flex-col justify-between">
+        {isQaAdmin && (
+          <div className="bg-indigo-700 text-white px-4 py-2 text-xs font-semibold flex flex-wrap items-center justify-between gap-2 z-[60]">
+            <div className="flex items-center gap-2">
+              <Shield className="h-4 w-4 text-amber-300 shrink-0" />
+              <span>
+                Admin QA Test Mode — Viewing Student Exam Portal as{" "}
+                <span className="font-mono font-bold underline">{user?.email}</span>
+              </span>
+            </div>
+            <Button
+              size="sm"
+              onClick={() => navigate(adminReturnPath)}
+              className="h-7 px-3 bg-white text-indigo-800 hover:bg-indigo-50 text-xs font-extrabold rounded-lg"
+            >
+              Return to Admin Panel
+            </Button>
+          </div>
+        )}
         {/* ================= HEADER ================= */}
         <header className="border-b border-slate-200 bg-white sticky top-0 z-50 shadow-sm">
           <div className="container mx-auto flex items-center justify-between px-6 py-4">

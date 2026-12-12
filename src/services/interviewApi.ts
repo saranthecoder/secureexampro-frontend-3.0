@@ -545,4 +545,13 @@ export const interviewApi = {
       voice: String(res.headers["x-tts-voice"] || "default"),
     };
   },
+
+  async resetTestAttempt(templateId: string): Promise<{ success: boolean; deletedCount: number }> {
+    const res = await axiosInstance.post(
+      `/interview/admin/templates/${templateId}/reset-test-attempt`,
+      {},
+      { headers: authHeaders() }
+    );
+    return res.data;
+  },
 };

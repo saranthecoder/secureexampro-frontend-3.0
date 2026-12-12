@@ -47,6 +47,17 @@ export const InterviewSessionPage: React.FC = () => {
   const { templateId } = useParams<{ templateId: string }>();
   const navigate = useNavigate();
 
+  const storedRole = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("user") || "{}")?.role || "";
+    } catch {
+      return "";
+    }
+  })();
+  const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
+  const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
+  const [resettingTest, setResettingTest] = useState(false);
+
   const {
     loading,
     submitting,
@@ -356,8 +367,8 @@ export const InterviewSessionPage: React.FC = () => {
         <h2 className="text-xl font-bold">Active Interview Session Detected</h2>
         <p className="text-sm text-slate-300 max-w-md">{error}</p>
         <div className="flex gap-3">
-          <Button variant="outline" onClick={() => navigate("/student")} className="text-slate-900 bg-white">
-            Back to Dashboard
+          <Button variant="outline" onClick={() => navigate(backHomePath)} className="text-slate-900 bg-white">
+            {isQaAdmin ? "Back to Admin Panel" : "Back to Dashboard"}
           </Button>
           <Button onClick={() => startOrResumeInterview(true)} className="bg-indigo-600 hover:bg-indigo-500">
             Resume Here Instead
@@ -536,11 +547,11 @@ export const InterviewSessionPage: React.FC = () => {
                 onClick={() => {
                   tts.stop();
                   stopHardwareMicTest();
-                  navigate("/student");
+                  navigate(backHomePath);
                 }}
                 className="text-slate-300 hover:text-white"
               >
-                <ArrowLeft className="h-4 w-4 mr-1.5" /> Back to Portal
+                <ArrowLeft className="h-4 w-4 mr-1.5" /> {isQaAdmin ? "Back to Admin Panel" : "Back to Portal"}
               </Button>
               <Button
                 onClick={() => {
@@ -566,9 +577,29 @@ export const InterviewSessionPage: React.FC = () => {
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
         <AlertTriangle className="h-10 w-10 text-red-400" />
         <p className="text-sm text-slate-300">{error || "Unable to initialize AI Interview session."}</p>
-        <Button onClick={() => navigate("/student")} variant="outline" className="text-slate-900 bg-white">
-          Return to Dashboard
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {isQaAdmin && templateId && (
+            <Button
+              disabled={resettingTest}
+              onClick={async () => {
+                setResettingTest(true);
+                try {
+                  await interviewApi.resetTestAttempt(templateId);
+                  window.location.reload();
+                } catch {
+                  setResettingTest(false);
+                }
+              }}
+              className="bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
+            >
+              <RotateCcw className={`h-4 w-4 ${resettingTest ? "animate-spin" : ""}`} />
+              {resettingTest ? "Resetting..." : "Reset My Test Attempt & Start Fresh"}
+            </Button>
+          )}
+          <Button onClick={() => navigate(backHomePath)} variant="outline" className="text-slate-900 bg-white">
+            {isQaAdmin ? "Return to Admin Panel" : "Return to Dashboard"}
+          </Button>
+        </div>
       </div>
     );
   }
@@ -600,8 +631,8 @@ export const InterviewSessionPage: React.FC = () => {
                   : session.lastInterviewerMessage?.text}
               </p>
             </div>
-            <Button onClick={() => navigate("/student")} className="bg-indigo-600 hover:bg-indigo-500">
-              Back to Dashboard
+            <Button onClick={() => navigate(backHomePath)} className="bg-indigo-600 hover:bg-indigo-500">
+              {isQaAdmin ? "Back to Admin Panel" : "Back to Dashboard"}
             </Button>
           </div>
 

@@ -143,9 +143,11 @@ export const useExamSecurity = ({
       }
     };
 
-    // Detect focus loss to external applications (e.g. System Calculator)
+    // Detect focus loss to external applications (ignore same-page / embedded elements)
     const handleWindowBlur = () => {
       if (paused) return;
+      if (document.hasFocus()) return;
+      if (document.activeElement?.tagName === 'IFRAME') return;
       const now = Date.now();
       if (now - lastBlurTimeRef.current > 1500) {
         lastBlurTimeRef.current = now;

@@ -35,7 +35,9 @@ const ProtectedRoute = ({
   if (!isAuthenticated) return <Navigate to="/login" replace />;
   if (role === "admin" && user?.role !== "admin") return <Navigate to="/" replace />;
   if (role === "examiner" && user?.role !== "examiner" && user?.role !== "admin") return <Navigate to="/" replace />;
-  if (role === "student" && user?.role !== "student") return <Navigate to="/" replace />;
+  if (role === "student" && !["student", "admin", "examiner"].includes(user?.role || "")) {
+    return <Navigate to="/" replace />;
+  }
   return <>{children}</>;
 };
 

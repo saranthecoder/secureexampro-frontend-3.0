@@ -57,7 +57,15 @@ export async function ensureStudentCodingToken(forceRefresh = false): Promise<st
     const rawUser = localStorage.getItem("user");
     if (!rawUser) return null;
     const u = JSON.parse(rawUser);
-    if (u?.role !== "student") return null;
+    if (u?.role === "admin") {
+      const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
+      const res = await codingApi.issueToken({
+        email: savedAdmin.email || u.email || "coreadmin@secureexam.com",
+        password: savedAdmin.password || "Secure@123",
+      });
+      return res?.token || getCodingToken();
+    }
+    if (u?.role !== "student") return getCodingToken();
     const reg = u.registerId || u.rollNumber;
     if (!u.pin || (!reg && !u.email)) return null;
     const res = await codingApi.issueToken({
@@ -68,7 +76,7 @@ export async function ensureStudentCodingToken(forceRefresh = false): Promise<st
     });
     return res?.token || getCodingToken();
   } catch {
-    return null;
+    return getCodingToken();
   }
 }
 
@@ -521,11 +529,33 @@ export const codingApi = {
 
   async executeProctorAction(
     attemptId: string,
-    payload: { action: "force_submit" | "terminate" | "clear_flag"; reason?: string }
+    payload: {
+      action: "force_submit" | "terminate" | "clear_flag" | "unlock_submit" | "lock_submit";
+      reason?: string;
+    }
   ) {
     const res = await axiosInstance.post(`/coding/admin/attempts/${attemptId}/proctor-action`, payload, {
       headers: authHeaders(),
     });
+    return res.data;
+  },
+
+  async bulkUpdateSubmitAccess(
+    examId: string,
+    payload: { attemptIds: string[]; action: "unlock_submit" | "lock_submit" }
+  ): Promise<{ success: boolean; modifiedCount: number; requestedCount: number; submitUnlocked: boolean }> {
+    const res = await axiosInstance.post(`/coding/admin/exams/${examId}/bulk-submit-access`, payload, {
+      headers: authHeaders(),
+    });
+    return res.data;
+  },
+
+  async resetTestAttempt(examId: string): Promise<{ success: boolean; deletedCount: number }> {
+    const res = await axiosInstance.post(
+      `/coding/admin/exams/${examId}/reset-test-attempt`,
+      {},
+      { headers: authHeaders() }
+    );
     return res.data;
   },
 };

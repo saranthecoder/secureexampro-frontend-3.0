@@ -10,6 +10,7 @@ import CodingQuestionBank from "@/components/coding/CodingQuestionBank";
 import CodingAdminReports from "@/components/coding/CodingAdminReports";
 import InterviewManagementHub from "@/components/interview/InterviewManagementHub";
 import InterviewAnalyticsDashboard from "@/components/interview/InterviewAnalyticsDashboard";
+import StudentExamSimulatorTab from "@/components/StudentExamSimulatorTab";
 import { codingApi, getCodingToken } from "@/services/codingApi";
 import { interviewApi } from "@/services/interviewApi";
 import Loader from "@/components/Loader";
@@ -60,6 +61,8 @@ import {
   Menu,
   FileSpreadsheet,
   Mic,
+  MonitorCheck,
+  Play,
 } from "lucide-react";
 
 function getGoogleDriveEmbedUrl(url: string): string {
@@ -250,7 +253,7 @@ const AdminDashboard = () => {
       setLoading(false);
     }
   }, []);
-  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "paper_code" | "interviews" | "interview_analytics" | "monitoring" | "coding_bank" | "coding_reports" | "set_allocation" | "settings" | "profile" | "questions" | "analysis" | "users_mgmt">("dashboard");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "paper_code" | "interviews" | "interview_analytics" | "monitoring" | "coding_bank" | "coding_reports" | "set_allocation" | "student_test" | "settings" | "profile" | "questions" | "analysis" | "users_mgmt">("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
 
   // 📐 Sidebar Collapse & Targeted Component Refresh States
@@ -2183,15 +2186,12 @@ const AdminDashboard = () => {
   return (
     <>
       {(updating || !!adminLoaderMessage) && <Loader message={adminLoaderMessage || "Updating..."} />}
-      <div className="h-screen overflow-hidden bg-slate-50 flex font-sans text-slate-800">
+      <div className="h-screen w-full overflow-hidden bg-slate-50 flex font-sans text-slate-800">
       
       {/* ======================================= */}
       {/* 📁 SIDEBAR NAVIGATION PANEL */}
       {/* ======================================= */}
-      {/* ======================================= */}
-      {/* 📁 SIDEBAR NAVIGATION PANEL */}
-      {/* ======================================= */}
-      <aside className={`${isSidebarCollapsed ? "w-20 p-3" : "w-64 p-4"} h-full bg-slate-900 text-slate-300 flex flex-col justify-between flex-shrink-0 border-r border-slate-950 transition-all duration-300 relative z-20`}>
+      <aside className={`${isSidebarCollapsed ? "w-20 p-3" : "w-64 p-4"} sticky top-0 h-screen overflow-hidden bg-slate-900 text-slate-300 flex flex-col justify-between flex-shrink-0 border-r border-slate-950 transition-all duration-300 relative z-20`}>
         <div className="flex-1 flex flex-col min-h-0 space-y-3">
           
           {/* Logo Brand & Collapse Toggle */}
@@ -2403,6 +2403,27 @@ const AdminDashboard = () => {
               </button>
             </div>
 
+            {/* SECTION 3: STUDENT TEST / QA */}
+            <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
+              {!isSidebarCollapsed && (
+                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-emerald-400/90">
+                  3. Student Exam Test
+                </div>
+              )}
+              <button
+                onClick={() => setActiveTab("student_test")}
+                title="Test Exam as Student"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                  activeTab === "student_test"
+                    ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/30"
+                    : "hover:bg-slate-800 text-emerald-300/90 hover:text-emerald-200"
+                }`}
+              >
+                <MonitorCheck className="h-4 w-4 shrink-0" />
+                {!isSidebarCollapsed && <span>Test Exam as Student</span>}
+              </button>
+            </div>
+
             {/* System & Account */}
             <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
               <button
@@ -2461,7 +2482,7 @@ const AdminDashboard = () => {
       {/* ======================================= */}
       {/* 🖥 MAIN CONTENT PANEL */}
       {/* ======================================= */}
-      <main className="flex-grow flex flex-col h-full min-w-0">
+      <main className="flex-1 flex flex-col h-screen min-w-0 min-h-0 overflow-hidden">
         
         {/* Slim Top Header */}
         <header className="bg-white border-b border-slate-200 h-12 flex items-center justify-between px-5 flex-shrink-0">
@@ -2485,7 +2506,9 @@ const AdminDashboard = () => {
                               ? "Saru AI Interview Reports & Analytics"
                               : activeTab === "coding_reports"
                             ? "Corporate Coding Examination Reports"
-                            : activeTab === "questions"
+                            : activeTab === "student_test"
+                              ? "Student Exam Attendance Simulator (QA)"
+                              : activeTab === "questions"
                           ? "Question Bank Manager"
                           : activeTab === "analysis"
                             ? "Exam Performance Analysis"
@@ -2516,7 +2539,7 @@ const AdminDashboard = () => {
         </header>
 
         {/* Compact Workspace Body */}
-        <div className="p-4 md:p-5 flex-grow overflow-y-auto space-y-4">
+        <div className="p-4 md:p-5 flex-1 min-h-0 overflow-y-auto space-y-4">
           
           {activeTab === "dashboard" ? (
             <div className="space-y-3.5 text-left">
@@ -2563,6 +2586,14 @@ const AdminDashboard = () => {
                     className="h-8 px-3 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg gap-1.5"
                   >
                     <Activity className="h-3.5 w-3.5 text-emerald-400" /> Live Monitor
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    onClick={() => setActiveTab("student_test")}
+                    className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1.5"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" /> Test as Student
                   </Button>
                 </div>
               </div>
@@ -3370,6 +3401,18 @@ const AdminDashboard = () => {
                                 <Button
                                   variant="outline"
                                   size="sm"
+                                  title="Test how a student attends this assessment"
+                                  className="h-8 px-2 text-xs gap-1 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold"
+                                  onClick={() => {
+                                    localStorage.setItem("currentExamCode", exam.examCode);
+                                    navigate(`/exam/${exam.examCode}`);
+                                  }}
+                                >
+                                  <Play className="h-3.5 w-3.5 fill-current" /> Test
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
                                   title="Manage Questions"
                                   className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-blue-600 font-semibold"
                                   onClick={() => handleOpenQuestions(exam)}
@@ -3578,6 +3621,18 @@ const AdminDashboard = () => {
                             </td>
                             <td className="px-5 py-4 text-right">
                               <div className="inline-flex flex-wrap gap-1.5 justify-end">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  title="Test Paper View as Student"
+                                  className="h-8 px-2 text-xs gap-1 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold"
+                                  onClick={() => {
+                                    localStorage.setItem("currentExamCode", exam.examCode);
+                                    navigate(`/exam/${exam.examCode}`);
+                                  }}
+                                >
+                                  <Play className="h-3.5 w-3.5 fill-current" /> Test
+                                </Button>
                                 <Button
                                   variant="outline"
                                   size="sm"
@@ -4703,6 +4758,11 @@ const AdminDashboard = () => {
             <InterviewAnalyticsDashboard />
           ) : activeTab === "coding_reports" ? (
             <CodingAdminReports />
+          ) : activeTab === "student_test" ? (
+            <StudentExamSimulatorTab
+              standardAndPaperExams={exams}
+              onRefreshParent={fetchExams}
+            />
           ) : activeTab === "users_mgmt" ? (
             <UsersManagement />
           ) : activeTab === "profile" ? (

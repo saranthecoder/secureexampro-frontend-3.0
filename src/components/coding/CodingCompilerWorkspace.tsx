@@ -17,11 +17,13 @@ import {
   Wifi,
   WifiOff,
   Loader2,
+  Lock,
+  Unlock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import JavaCodeEditor, { DEFAULT_JAVA_TEMPLATE } from "./JavaCodeEditor";
-import CompilerConsole, { ConsoleTab } from "./CompilerConsole";
+import CompilerConsole, { ConsoleTab, TerminalEntry } from "./CompilerConsole";
 import CodingProblemStatementView from "./CodingProblemStatementView";
 import { codingApi } from "@/services/codingApi";
 import { useServerExamTimer } from "@/hooks/useServerExamTimer";
@@ -107,8 +109,9 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
   const [submissions, setSubmissions] = useState<CodingSubmissionRecord[]>([]);
   const [loadingSubs, setLoadingSubs] = useState(false);
 
-  // Console state
-  const [consoleTab, setConsoleTab] = useState<ConsoleTab>("input");
+  // Console & Interactive Terminal state
+  const [consoleTab, setConsoleTab] = useState<ConsoleTab>("terminal");
+  const [terminalHistoryByQuestion, setTerminalHistoryByQuestion] = useState<Record<string, TerminalEntry[]>>({});
   const [stdinByQuestion, setStdinByQuestion] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
     for (const q of questions) {
@@ -238,6 +241,15 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
   );
 
   const handleConfirmFinishExam = () => {
+    const requireApproval = settings?.requireAdminSubmitApproval !== false;
+    if (requireApproval && !timer.submitUnlocked) {
+      Swal.fire(
+        "Submit Locked by Admin",
+        "Submit Exam is locked until the administrator checks your code and activates Submit access.",
+        "info"
+      );
+      return;
+    }
     setConfirmSubmitOpen(true);
   };
 
@@ -246,6 +258,7 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
     expiresAtIso: expiresAt,
     initialServerTimeIso: workspace.serverTime,
     initialRemainingSeconds: workspace.remainingSeconds,
+    initialSubmitUnlocked: workspace.submitUnlocked,
     onTimeUp: () => {
       if (settings?.autoSubmitOnTimeUp !== false) {
         executeFinalSubmit(true);
@@ -372,26 +385,57 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
 
   const handleRunCode = async () => {
     if (!currentQuestion) return;
-    const sourceCode = codeByQuestion[currentQuestion._id] || "";
-    const stdin = stdinByQuestion[currentQuestion._id] || "";
+    const qId = currentQuestion._id;
+    const sourceCode = codeByQuestion[qId] || "";
+    const stdin = stdinByQuestion[qId] || "";
 
     setIsRunning(true);
     setRunError(null);
     setRunResult(null);
+    const timeLabel = new Date().toLocaleTimeString();
     try {
       const result = await codingApi.runCode(attemptId, {
-        questionId: currentQuestion._id,
+        questionId: qId,
         language: "java",
         sourceCode,
         stdin,
       });
       setRunResult(result);
-      dirtyQuestionsRef.current.delete(currentQuestion._id);
+      setTerminalHistoryByQuestion((prev) => ({
+        ...prev,
+        [qId]: [
+          ...(prev[qId] || []),
+          {
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: timeLabel,
+            input: stdin,
+            result,
+          },
+        ],
+      }));
+      dirtyQuestionsRef.current.delete(qId);
       setSaveStatus("saved");
-      setConsoleTab(result.verdict === "CE" ? "compile_error" : "output");
+      if (consoleTab !== "terminal") {
+        setConsoleTab(result.verdict === "CE" ? "compile_error" : "output");
+      }
     } catch (err: any) {
-      setRunError(err?.response?.data?.message || err.message || "Execution request failed.");
-      setConsoleTab("output");
+      const msg = err?.response?.data?.message || err.message || "Execution request failed.";
+      setRunError(msg);
+      setTerminalHistoryByQuestion((prev) => ({
+        ...prev,
+        [qId]: [
+          ...(prev[qId] || []),
+          {
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: timeLabel,
+            input: stdin,
+            error: msg,
+          },
+        ],
+      }));
+      if (consoleTab !== "terminal") {
+        setConsoleTab("output");
+      }
     } finally {
       setIsRunning(false);
     }
@@ -399,6 +443,15 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
 
   const handleSubmitCode = async () => {
     if (!currentQuestion || isSubmittingCode || timer.isExpired || isFinalizingExam) return;
+    const requireApproval = settings?.requireAdminSubmitApproval !== false;
+    if (requireApproval && !timer.submitUnlocked) {
+      Swal.fire(
+        "Submit Locked by Admin",
+        "Your Submit button is currently locked. Write & test your code in the Terminal, then ask the administrator to inspect your work and activate Submit access.",
+        "info"
+      );
+      return;
+    }
     const sourceCode = codeByQuestion[currentQuestion._id] || "";
     if (!sourceCode.trim()) {
       Swal.fire("Empty Code", "Write your Java solution before submitting.", "warning");
@@ -454,6 +507,8 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
     );
   }
 
+  const submitBlockedByAdmin =
+    (settings?.requireAdminSubmitApproval !== false) && !timer.submitUnlocked;
   const currentSubInfo = submissionStatusByQuestion.get(currentQuestion._id);
 
   if (security.kioskBlocked) {
@@ -654,14 +709,65 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
           <Button
             type="button"
             size="sm"
-            disabled={isFinalizingExam || timer.isExpired}
+            disabled={isFinalizingExam || timer.isExpired || submitBlockedByAdmin}
             onClick={handleConfirmFinishExam}
-            className="h-8 bg-red-600 hover:bg-red-500 text-white text-xs font-bold gap-1.5"
+            title={
+              submitBlockedByAdmin
+                ? "Locked until Administrator inspects your code and activates Submit access"
+                : "Finish and submit exam"
+            }
+            className={`h-8 text-white text-xs font-bold gap-1.5 ${
+              submitBlockedByAdmin
+                ? "bg-amber-900/60 border border-amber-600/60 text-amber-200 cursor-not-allowed"
+                : "bg-red-600 hover:bg-red-500"
+            }`}
           >
-            <Send className="h-3.5 w-3.5" /> {isFinalizingExam ? "Submitting..." : "Submit Exam"}
+            {submitBlockedByAdmin ? (
+              <>
+                <Lock className="h-3.5 w-3.5" /> Submit Locked
+              </>
+            ) : (
+              <>
+                <Send className="h-3.5 w-3.5" /> {isFinalizingExam ? "Submitting..." : "Submit Exam"}
+              </>
+            )}
           </Button>
         </div>
       </header>
+
+      {/* Admin Submit Approval Status Strip */}
+      {settings?.requireAdminSubmitApproval !== false && (
+        <div
+          className={`px-4 py-1 text-[11px] font-semibold flex items-center justify-between gap-2 flex-shrink-0 border-b ${
+            submitBlockedByAdmin
+              ? "bg-amber-950/80 border-amber-800/80 text-amber-200"
+              : "bg-emerald-950/70 border-emerald-800/70 text-emerald-200"
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            {submitBlockedByAdmin ? (
+              <>
+                <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                Submit Locked: Write and test your code in the Terminal first. Administrator will inspect your work and activate Submit access.
+              </>
+            ) : (
+              <>
+                <Unlock className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                Submit Activated by Administrator: You can now submit your code for grading.
+              </>
+            )}
+          </span>
+          {submitBlockedByAdmin && (
+            <button
+              type="button"
+              onClick={() => timer.syncWithServer()}
+              className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-900/70 hover:bg-amber-800 border border-amber-700 text-amber-100"
+            >
+              Check Activation
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Network Interruption / Low-Time Warning Banners */}
       {timer.networkStatus !== "online" && (
@@ -959,15 +1065,21 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
                 isRunning={isRunning}
                 isSubmittingCode={isSubmittingCode}
                 result={runResult}
+                terminalHistory={terminalHistoryByQuestion[currentQuestion._id] || []}
                 submissionOutcome={submissionOutcome}
                 networkError={runError}
                 onRunCode={handleRunCode}
                 onSubmitCode={handleSubmitCode}
                 actionsLocked={security.isLocked || timer.isExpired || isFinalizingExam}
+                submitLockedByAdmin={submitBlockedByAdmin}
                 onClear={() => {
                   setRunResult(null);
                   setSubmissionOutcome(null);
                   setRunError(null);
+                  setTerminalHistoryByQuestion((prev) => ({
+                    ...prev,
+                    [currentQuestion._id]: [],
+                  }));
                 }}
               />
             </div>
