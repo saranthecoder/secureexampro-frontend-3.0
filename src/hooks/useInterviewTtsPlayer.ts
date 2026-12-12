@@ -64,8 +64,20 @@ export function useInterviewTtsPlayer({ onPlaybackComplete }: UseInterviewTtsPla
       }
 
       const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = "en-IN";
+      utter.lang = "en-US";
       utter.rate = 0.96;
+
+      if ("getVoices" in window.speechSynthesis) {
+        const voices = window.speechSynthesis.getVoices();
+        const preferred =
+          voices.find((v) => v.lang === "en-IN" || v.name.includes("Rishi") || v.name.includes("Neerja")) ||
+          voices.find((v) => v.lang.startsWith("en-")) ||
+          null;
+        if (preferred) {
+          utter.voice = preferred;
+          utter.lang = preferred.lang;
+        }
+      }
 
       utter.onstart = () => {
         if (streamNonceRef.current !== myNonce) return;
@@ -143,11 +155,17 @@ export function useInterviewTtsPlayer({ onPlaybackComplete }: UseInterviewTtsPla
           return;
         }
 
+        // Automatically fall back to browser Web Speech synthesis if backend TTS is unavailable (e.g., Linux host)
+        if (typeof window !== "undefined" && "speechSynthesis" in window && textForFallback) {
+          speakBrowserFallback(textForFallback);
+          return;
+        }
+
         setStatus("error");
         setErrorMessage(err?.response?.data?.message || err?.message || "Voice generation failed.");
       }
     },
-    [cleanupActiveStreams]
+    [cleanupActiveStreams, speakBrowserFallback]
   );
 
   const pause = useCallback(() => {

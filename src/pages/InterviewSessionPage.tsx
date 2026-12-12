@@ -100,6 +100,7 @@ export const InterviewSessionPage: React.FC = () => {
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const conversationEndRef = useRef<HTMLDivElement | null>(null);
 
   const tts = useInterviewTtsPlayer({
     onPlaybackComplete: async () => {
@@ -172,6 +173,10 @@ export const InterviewSessionPage: React.FC = () => {
   useEffect(() => {
     return () => stopHardwareMicTest();
   }, []);
+
+  useEffect(() => {
+    conversationEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [session?.conversationTurns?.length]);
 
   // Ensure microphone stops immediately upon interview completion
   useEffect(() => {
@@ -672,15 +677,15 @@ export const InterviewSessionPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col">
       {/* Header + Live Progress Strip */}
-      <header className="border-b border-slate-800 bg-slate-900/95">
-        <div className="h-16 px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center">
+      <header className="border-b border-slate-800 bg-slate-900/95 shrink-0">
+        <div className="max-w-7xl mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center shrink-0">
               <Mic className="h-4 w-4 text-white" />
             </div>
-            <div className="text-left">
-              <div className="text-sm font-bold text-white">{session.title}</div>
-              <div className="text-[11px] text-slate-400">
+            <div className="text-left min-w-0">
+              <div className="text-sm font-bold text-white truncate">{session.title}</div>
+              <div className="text-[11px] text-slate-400 truncate">
                 {isGreeting
                   ? "Opening Greeting"
                   : `Question ${session.currentQuestionIndex + 1} of ${session.totalQuestions}${
@@ -690,13 +695,13 @@ export const InterviewSessionPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <Badge className="bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 font-semibold text-[11px]">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <Badge className="bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 font-semibold text-[11px] hidden sm:inline-flex whitespace-nowrap">
               {friendlyStatusLabel}
             </Badge>
 
-            <div className="flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800">
-              <Clock className="h-3.5 w-3.5 text-amber-400" />
+            <div className="flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 whitespace-nowrap">
+              <Clock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
               <span>{formatClock(remainingSeconds)}</span>
             </div>
 
@@ -716,7 +721,7 @@ export const InterviewSessionPage: React.FC = () => {
                   tts.pause();
                   performTurnAction("pause", "Paused by candidate");
                 }}
-                className="border-slate-700 text-slate-200 bg-slate-900 hover:bg-slate-800 text-xs"
+                className="h-8 border-slate-700 text-slate-200 bg-slate-900 hover:bg-slate-800 text-xs whitespace-nowrap"
               >
                 <Pause className="h-3.5 w-3.5 mr-1" /> Pause
               </Button>
@@ -724,37 +729,37 @@ export const InterviewSessionPage: React.FC = () => {
               <Button
                 size="sm"
                 onClick={() => performTurnAction("resume")}
-                className="bg-emerald-600 hover:bg-emerald-500 text-xs"
+                className="h-8 bg-emerald-600 hover:bg-emerald-500 text-xs whitespace-nowrap"
               >
                 <RefreshCw className="h-3.5 w-3.5 mr-1" /> Resume
               </Button>
             )}
 
-            <Button size="sm" variant="destructive" onClick={handleFinishEarly} className="text-xs font-bold">
+            <Button size="sm" variant="destructive" onClick={handleFinishEarly} className="h-8 text-xs font-bold whitespace-nowrap">
               End Interview
             </Button>
           </div>
         </div>
 
         {/* Clean Interview Progress Bar */}
-        <div className="px-6 pb-2.5 flex items-center gap-3 text-[10px] text-slate-400 font-semibold">
-          <span>Interview Progress: {progressPercent}%</span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pb-2 flex items-center gap-3 text-[10px] text-slate-400 font-semibold">
+          <span className="whitespace-nowrap">Interview Progress: {progressPercent}%</span>
           <div className="flex-1 h-1.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
             <div
               className="h-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-300"
               style={{ width: `${progressPercent}%` }}
             />
           </div>
-          <span>
+          <span className="whitespace-nowrap">
             Completed: {session.answeredCount}/{session.totalQuestions}
           </span>
         </div>
       </header>
 
       {/* Main Split Body */}
-      <main className="flex-1 max-w-5xl w-full mx-auto p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left: AI Interviewer Avatar + Voice Controls & Active Turn */}
-        <div className="lg:col-span-7 space-y-5 text-left">
+        <div className="lg:col-span-7 flex flex-col gap-4 text-left min-w-0">
           <InterviewerAvatarPanel
             promptText={session.lastInterviewerMessage?.text || ""}
             subTurnLabel={
@@ -807,6 +812,7 @@ export const InterviewSessionPage: React.FC = () => {
               recorderPhase={recorder.phase}
               permissionState={recorder.permissionState}
               speechLocale={recorder.speechLocale}
+              onSpeechLocaleChange={recorder.setSpeechLocale}
               volumeLevel={recorder.volumeLevel}
               recordingSeconds={recorder.recordingSeconds}
               maxAnswerDurationSeconds={session.maxAnswerDurationSeconds || 120}
@@ -864,11 +870,16 @@ export const InterviewSessionPage: React.FC = () => {
         </div>
 
         {/* Right: Conversation History Log */}
-        <div className="lg:col-span-5 text-left">
-          <Card className="bg-slate-900 border-slate-800 text-white h-full max-h-[75vh] flex flex-col">
-            <CardHeader className="border-b border-slate-800 py-3.5">
-              <CardTitle className="text-xs uppercase tracking-wider font-bold text-slate-300 flex items-center gap-2">
-                <MessageSquare className="h-4 w-4 text-indigo-400" /> Live Conversation Log
+        <div className="lg:col-span-5 text-left min-w-0 flex flex-col">
+          <Card className="bg-slate-900 border-slate-800 text-white h-[440px] lg:h-[calc(100vh-11.5rem)] min-h-[380px] flex flex-col rounded-2xl overflow-hidden shadow-lg">
+            <CardHeader className="border-b border-slate-800 py-3 px-4 shrink-0">
+              <CardTitle className="text-xs uppercase tracking-wider font-bold text-slate-300 flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-indigo-400" /> Live Conversation Log
+                </span>
+                <span className="text-[10px] font-mono text-slate-500">
+                  {(session.conversationTurns || []).length} Turns
+                </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4 flex-1 overflow-y-auto space-y-3">
@@ -888,14 +899,15 @@ export const InterviewSessionPage: React.FC = () => {
                   <p className="leading-relaxed">{t.text}</p>
                 </div>
               ))}
+              <div ref={conversationEndRef} />
             </CardContent>
           </Card>
         </div>
       </main>
 
       {/* Fixed Minimal Bottom Controls Bar */}
-      <footer className="border-t border-slate-800 bg-slate-900/95 px-6 py-3">
-        <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <footer className="border-t border-slate-800 bg-slate-900/95 px-4 sm:px-6 py-2.5 shrink-0">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs">
             <span
               className={`w-2.5 h-2.5 rounded-full ${

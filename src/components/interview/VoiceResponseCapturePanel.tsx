@@ -22,6 +22,7 @@ interface VoiceResponseCapturePanelProps {
   recorderPhase: VoiceRecorderPhase;
   permissionState: MicrophonePermissionState;
   speechLocale: string;
+  onSpeechLocaleChange?: (locale: string) => void;
   volumeLevel: number;
   recordingSeconds: number;
   maxAnswerDurationSeconds: number;
@@ -59,6 +60,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
   recorderPhase,
   permissionState,
   speechLocale,
+  onSpeechLocaleChange,
   volumeLevel,
   recordingSeconds,
   maxAnswerDurationSeconds,
@@ -90,7 +92,11 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
         cls: "bg-indigo-500/20 text-indigo-200 border-indigo-400/40",
       };
     }
-    if (recorderPhase === "processing_stt" || conversationState === "PROCESSING_ANSWER" || conversationState === "EVALUATING_ANSWER") {
+    if (
+      recorderPhase === "processing_stt" ||
+      conversationState === "PROCESSING_ANSWER" ||
+      conversationState === "EVALUATING_ANSWER"
+    ) {
       return {
         label: "Processing Answer & Evaluating...",
         cls: "bg-amber-500/20 text-amber-200 border-amber-400/40",
@@ -104,7 +110,9 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
     }
     if (recorderPhase === "listening_silence") {
       return {
-        label: silenceTimeoutReached ? `Silence (${silenceSeconds}s) — Thinking Pause` : "Silence • Waiting for Speech",
+        label: silenceTimeoutReached
+          ? `Silence (${silenceSeconds}s) — Thinking Pause`
+          : "Listening • Speak Now",
         cls: "bg-cyan-500/20 text-cyan-200 border-cyan-400/40",
       };
     }
@@ -117,31 +125,48 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
   const statusBadge = getAcousticStatusBadge();
 
   return (
-    <Card className="bg-slate-900 border-slate-800 text-white">
-      <CardContent className="p-5 space-y-4">
-        {/* Top Distinction Bar: Interviewer Speaking vs Student Speaking vs Silence vs Processing */}
+    <Card className="bg-slate-900 border-slate-800 text-white rounded-2xl overflow-hidden shadow-lg">
+      <CardContent className="p-4 sm:p-5 space-y-3.5">
+        {/* Top Distinction Bar: Status + Language Selector + Clock + Text Toggle */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold uppercase text-slate-300">
-              Voice Response Capture ({speechLocale})
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <span className="text-xs font-bold uppercase tracking-wide text-slate-300 whitespace-nowrap">
+              Voice Capture
             </span>
-            <Badge className={`text-[10px] font-bold border ${statusBadge.cls}`}>{statusBadge.label}</Badge>
+            <Badge className={`text-[10px] font-bold border whitespace-nowrap ${statusBadge.cls}`}>
+              {statusBadge.label}
+            </Badge>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-xs px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {onSpeechLocaleChange && (
+              <select
+                value={speechLocale}
+                disabled={lockedByInterviewer || isRecordingActive}
+                onChange={(e) => onSpeechLocaleChange(e.target.value)}
+                title="Speech-to-text recognition English locale"
+                className="h-7 px-2 rounded-md bg-slate-950 border border-slate-700 text-[11px] font-semibold text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60"
+              >
+                <option value="en-US">English (Standard)</option>
+                <option value="en-IN">English (India)</option>
+                <option value="en-GB">English (UK)</option>
+              </select>
+            )}
+
+            <span className="font-mono text-xs px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300 whitespace-nowrap">
               {fmtSec(recordingSeconds)} / {fmtSec(maxAnswerDurationSeconds)}
             </span>
+
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
               disabled={lockedByInterviewer || isRecordingActive}
               onClick={onToggleTextFallback}
-              className="h-7 px-2 text-[11px] text-slate-400 hover:text-white gap-1"
+              className="h-7 px-2.5 text-[11px] border-slate-700 bg-slate-950 text-slate-300 hover:text-white hover:bg-slate-800 gap-1 whitespace-nowrap"
               title="Toggle manual text input fallback"
             >
-              <Keyboard className="h-3.5 w-3.5" /> {textFallbackOpen ? "Voice View" : "Text Fallback"}
+              <Keyboard className="h-3.5 w-3.5 shrink-0" /> {textFallbackOpen ? "Voice Mode" : "Text Fallback"}
             </Button>
           </div>
         </div>
@@ -149,10 +174,10 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
         {/* Clear Privacy & Active Recording Disclosure */}
         {isRecordingActive && (
           <div className="p-2.5 rounded-xl bg-red-950/40 border border-red-500/40 flex items-center justify-between gap-3 text-xs text-red-200">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping shrink-0" />
               <span className="font-semibold">
-                Microphone Recording Active — Audio is captured only while you answer and never recorded in the background.
+                Microphone Recording Active — Capturing your English speech now.
               </span>
             </div>
             <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
@@ -170,7 +195,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
         {/* Silence / Thinking Pause Reminder (Never auto-submits!) */}
         {isRecordingActive && silenceTimeoutReached && (
           <div className="p-2.5 rounded-lg bg-cyan-950/40 border border-cyan-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-cyan-200">
-            <span>Take your time — short pauses do not auto-submit. Keep speaking or click Stop Recording when ready.</span>
+            <span>Take your time — short pauses will keep listening cleanly. Click Stop when done.</span>
             <Button
               type="button"
               size="sm"
@@ -185,14 +210,14 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
 
         {/* Microphone Control & Waveform Visualization */}
         {!textFallbackOpen && (
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+          <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3 overflow-hidden">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
                 <button
                   type="button"
                   disabled={lockedByInterviewer || submitting || recorderPhase === "processing_stt"}
                   onClick={isRecordingActive ? onStopRecording : onStartRecording}
-                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-all shrink-0 shadow-lg ${
+                  className={`w-11 h-11 rounded-full flex items-center justify-center transition-all shrink-0 shadow-lg ${
                     lockedByInterviewer
                       ? "bg-slate-800 text-slate-500 cursor-not-allowed"
                       : isRecordingActive
@@ -210,23 +235,23 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                   )}
                 </button>
 
-                <div className="text-left space-y-1">
-                  <div className="text-xs font-bold text-white">
+                <div className="text-left space-y-1 min-w-0 flex-1">
+                  <div className="text-xs font-bold text-white leading-snug">
                     {lockedByInterviewer
                       ? "Saru is speaking..."
                       : isRecordingActive
-                        ? "Listening — Speak clearly into your microphone"
+                        ? "Listening — Speak clearly in English"
                         : recorderPhase === "processing_stt"
-                          ? "Transcribing your recorded voice answer..."
+                          ? "Finalizing recognized transcript..."
                           : recorderPhase === "review_ready"
-                            ? "Speech captured! Review transcript below before submitting."
+                            ? "Speech captured! Review transcript below."
                             : permissionState === "denied"
                               ? "Microphone permission denied"
-                              : "Click Microphone to record your voice answer"}
+                              : "Click Microphone to record your answer"}
                   </div>
 
                   {/* Live VAD Volume Meter Bars */}
-                  <div className="flex items-center gap-1 h-4">
+                  <div className="flex items-center gap-1 h-3.5 overflow-hidden">
                     {Array.from({ length: 16 }).map((_, idx) => {
                       const active = isRecordingActive && volumeLevel * 16 > idx;
                       return (
@@ -235,8 +260,8 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                           className={`w-1.5 rounded-full transition-all duration-75 ${
                             active
                               ? idx > 11
-                                ? "bg-amber-400 h-4"
-                                : "bg-emerald-400 h-3.5"
+                                ? "bg-amber-400 h-3.5"
+                                : "bg-emerald-400 h-3"
                               : "bg-slate-800 h-1.5"
                           }`}
                         />
@@ -246,15 +271,15 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
                 {isRecordingActive ? (
                   <Button
                     type="button"
                     size="sm"
                     onClick={onStopRecording}
-                    className="h-8 px-3 text-xs font-bold bg-red-600 hover:bg-red-500 text-white"
+                    className="h-8 px-3 text-xs font-bold bg-red-600 hover:bg-red-500 text-white whitespace-nowrap"
                   >
-                    <Square className="h-3 w-3 mr-1.5 fill-current" /> Stop Recording
+                    <Square className="h-3 w-3 mr-1.5 fill-current shrink-0" /> Stop Recording
                   </Button>
                 ) : (
                   <Button
@@ -262,9 +287,9 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                     size="sm"
                     disabled={lockedByInterviewer || submitting || recorderPhase === "processing_stt"}
                     onClick={onStartRecording}
-                    className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white"
+                    className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white whitespace-nowrap"
                   >
-                    <Mic className="h-3.5 w-3.5 mr-1" />{" "}
+                    <Mic className="h-3.5 w-3.5 mr-1 shrink-0" />
                     {draftTranscript ? "Record Again" : "Start Recording"}
                   </Button>
                 )}
@@ -275,9 +300,9 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                   variant="outline"
                   disabled={lockedByInterviewer || submitting || recorderPhase === "processing_stt"}
                   onClick={onRetryRecording}
-                  className="h-8 px-2.5 text-xs font-bold border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+                  className="h-8 px-2.5 text-xs font-bold border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 whitespace-nowrap"
                 >
-                  <RotateCcw className="h-3.5 w-3.5 mr-1" /> Retry Recording
+                  <RotateCcw className="h-3.5 w-3.5 mr-1 shrink-0" /> Retry
                 </Button>
               </div>
             </div>
@@ -286,9 +311,9 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
             {isRecordingActive && (
               <div className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-xs text-slate-300 text-left">
                 <div className="text-[10px] font-bold uppercase text-emerald-400 mb-1">
-                  Live Transcription Preview
+                  Live English Transcription Preview
                 </div>
-                <p className="min-h-[2rem] italic text-slate-200">
+                <p className="min-h-[2rem] italic text-slate-200 leading-relaxed">
                   {liveTranscript || "Listening for your spoken words..."}
                 </p>
               </div>
@@ -299,7 +324,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
         {/* Error & Retry Recovery */}
         {(recorderError || submitError) && (
           <div className="p-3 rounded-xl bg-red-950/40 border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-red-200">
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2 min-w-0">
               <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
               <span>{recorderError || submitError}</span>
             </div>
@@ -335,23 +360,23 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
             Recognized Answer Transcript (Review / Edit Before Submitting)
           </div>
           <textarea
-            rows={4}
+            rows={3}
             disabled={lockedByInterviewer || isRecordingActive}
             placeholder={
               lockedByInterviewer
                 ? "Waiting for Saru to finish speaking..."
                 : isRecordingActive
                   ? "Recording in progress — click Stop Recording to review transcript..."
-                  : "Your transcribed answer will appear here for review, or type directly if microphone is unavailable..."
+                  : "Your transcribed English answer will appear here for review, or type directly..."
             }
             value={draftTranscript}
             onChange={(e) => onDraftTranscriptChange(e.target.value)}
-            className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+            className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 resize-y min-h-[84px]"
           />
         </div>
 
         {/* Bottom Action Row */}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
           {allowQuestionSkip ? (
             <Button
               type="button"
@@ -364,7 +389,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
               Skip / Move Next
             </Button>
           ) : (
-            <span className="text-[11px] text-slate-500 font-medium">
+            <span className="text-[11px] text-slate-400 font-medium">
               Sequential order active — submit answer to advance
             </span>
           )}
@@ -379,7 +404,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
               !draftTranscript.trim()
             }
             onClick={() => onSubmitAnswer(false)}
-            className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs px-5"
+            className="h-9 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs px-5 whitespace-nowrap"
           >
             {submitting ? (
               <>

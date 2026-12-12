@@ -56,11 +56,11 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
   })();
 
   return (
-    <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950/80 to-slate-900 border border-indigo-500/30 text-white shadow-xl space-y-4">
-      {/* Avatar & Animated Voice Rings */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="relative flex items-center justify-center w-14 h-14 shrink-0">
+    <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950/80 to-slate-900 border border-indigo-500/30 text-white shadow-xl space-y-3.5 overflow-hidden">
+      {/* Avatar & Voice Controls Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+          <div className="relative flex items-center justify-center w-12 h-12 shrink-0">
             {isPlaying && (
               <>
                 <span className="absolute inset-0 rounded-full bg-indigo-500/35 animate-ping" />
@@ -70,7 +70,7 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
             {isLoading && (
               <span className="absolute -inset-1 rounded-full border-2 border-indigo-400/30 border-t-cyan-400 animate-spin" />
             )}
-            <div className="relative w-12 h-12 rounded-full bg-gradient-to-tr from-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg">
+            <div className="relative w-11 h-11 rounded-full bg-gradient-to-tr from-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg">
               {isLoading ? (
                 <Loader2 className="h-5 w-5 text-white animate-spin" />
               ) : (
@@ -79,31 +79,32 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
             </div>
           </div>
 
-          <div className="text-left space-y-1">
+          <div className="text-left space-y-1 min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-black uppercase tracking-wider text-indigo-300">
+              <span className="text-xs font-black uppercase tracking-wider text-indigo-300 whitespace-nowrap">
                 Saru • AI Technical Interviewer
               </span>
-              <Badge className={`text-[10px] font-bold ${statusBadge.cls}`}>{statusBadge.text}</Badge>
+              <Badge className={`text-[10px] font-bold whitespace-nowrap shrink-0 ${statusBadge.cls}`}>
+                {statusBadge.text}
+              </Badge>
             </div>
-            <div className="flex items-center gap-2 text-[11px] text-slate-400">
-              <span>{subTurnLabel}</span>
+            <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap text-[11px] text-slate-400">
+              <span className="font-medium text-slate-300">{subTurnLabel}</span>
               {providerMeta && (
-                <span className="font-mono text-[10px] text-indigo-300/80">
+                <span className="font-mono text-[10px] text-indigo-300/80 whitespace-nowrap">
                   • Voice: {providerMeta.voice} ({providerMeta.provider})
                 </span>
               )}
             </div>
 
-            {/* Equalizer bars when speaking */}
             {isPlaying && (
-              <div className="flex items-end gap-1 h-4 pt-1" aria-label="Saru AI interviewer speaking animation">
+              <div className="flex items-end gap-1 h-3.5 pt-0.5" aria-label="Saru AI interviewer speaking animation">
                 {[0.5, 1, 0.7, 0.95, 0.6, 0.85, 0.45].map((h, i) => (
                   <span
                     key={i}
                     className="w-1 bg-cyan-400 rounded-full animate-pulse"
                     style={{
-                      height: `${Math.round(h * 16)}px`,
+                      height: `${Math.round(h * 14)}px`,
                       animationDelay: `${i * 110}ms`,
                     }}
                   />
@@ -114,18 +115,18 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
         </div>
 
         {/* Single-stream Voice Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {playbackStatus === "idle" || playbackStatus === "completed" || isError ? (
+        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          {(playbackStatus === "idle" || playbackStatus === "completed" || isError) && (
             <Button
               type="button"
               size="sm"
               onClick={onPlay}
               disabled={isLoading}
-              className="h-8 px-3 text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5"
+              className="h-8 px-3 text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white gap-1.5 whitespace-nowrap"
             >
-              <Play className="h-3.5 w-3.5" /> Play Question
+              <Play className="h-3.5 w-3.5 shrink-0" /> Play Question
             </Button>
-          ) : null}
+          )}
 
           {isPlaying && (
             <Button
@@ -133,9 +134,9 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
               size="sm"
               variant="outline"
               onClick={onPause}
-              className="h-8 px-3 text-xs font-bold border-indigo-400/40 bg-indigo-950/60 text-indigo-100 hover:bg-indigo-900 gap-1.5"
+              className="h-8 px-3 text-xs font-bold border-indigo-400/40 bg-indigo-950/60 text-indigo-100 hover:bg-indigo-900 gap-1.5 whitespace-nowrap"
             >
-              <Pause className="h-3.5 w-3.5" /> Pause Speech
+              <Pause className="h-3.5 w-3.5 shrink-0" /> Pause Speech
             </Button>
           )}
 
@@ -144,29 +145,29 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
               type="button"
               size="sm"
               onClick={onResume}
-              className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
+              className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5 whitespace-nowrap"
             >
-              <Play className="h-3.5 w-3.5" /> Resume Speech
+              <Play className="h-3.5 w-3.5 shrink-0" /> Resume Speech
             </Button>
           )}
 
           <Button
             type="button"
             size="sm"
-            variant="ghost"
+            variant="outline"
             disabled={isLoading}
             onClick={onReplay}
-            className="h-8 px-2.5 text-xs font-bold text-slate-200 hover:bg-slate-800 hover:text-white gap-1"
+            className="h-8 px-2.5 text-xs font-bold border-slate-700 bg-slate-900/70 text-slate-200 hover:bg-slate-800 hover:text-white gap-1 whitespace-nowrap"
             title="Replay current prompt"
           >
-            <RotateCcw className="h-3.5 w-3.5" /> Replay
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" /> Replay
           </Button>
         </div>
       </div>
 
       {/* Written Question Display (Always visible even if TTS fails) */}
-      <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800/90 text-left">
-        <p className="text-base font-semibold leading-relaxed text-white">
+      <div className="p-3.5 sm:p-4 rounded-xl bg-slate-950/75 border border-slate-800/90 text-left">
+        <p className="text-[15px] font-semibold leading-relaxed text-white">
           &ldquo;{promptText}&rdquo;
         </p>
       </div>
@@ -174,7 +175,7 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
       {/* Failure / Autoplay Fallback Handling */}
       {(errorMessage || isError) && (
         <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-200">
-          <div className="flex items-start gap-2">
+          <div className="flex items-start gap-2 min-w-0">
             <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
             <span>{errorMessage || "Audio unavailable. You can still answer using the written prompt above."}</span>
           </div>

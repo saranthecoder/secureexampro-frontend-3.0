@@ -634,7 +634,7 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                               : "bg-amber-100 text-amber-800 border-amber-200"
                           }`}
                         >
-                          {r.percentage}% ({r.totalScore}/{r.maxScore})
+                          {r.maxScore === 100 ? `${r.totalScore}/100` : `${Number(r.percentage || 0).toFixed(1)}/100 (${r.totalScore}/${r.maxScore})`}
                         </Badge>
                         <Button
                           size="sm"
@@ -710,7 +710,9 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                           </div>
                         </td>
                         <td className="px-4 py-3 text-center font-black text-slate-900">
-                          {rep.totalScore}/{rep.maxScore} ({rep.percentage}%)
+                          {rep.maxScore === 100
+                            ? `${rep.totalScore} / 100 (${rep.percentage}%)`
+                            : `${Number(rep.percentage || 0).toFixed(1)} / 100 (Raw: ${rep.totalScore}/${rep.maxScore})`}
                         </td>
                         <td className="px-4 py-3 text-center font-semibold">
                           {rep.questionsAnswered}/{rep.questionsTotal}

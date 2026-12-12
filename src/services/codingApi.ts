@@ -530,13 +530,24 @@ export const codingApi = {
   async executeProctorAction(
     attemptId: string,
     payload: {
-      action: "force_submit" | "terminate" | "clear_flag" | "unlock_submit" | "lock_submit";
+      action: "force_submit" | "terminate" | "clear_flag" | "unlock_submit" | "lock_submit" | "allow_reattempt";
       reason?: string;
     }
   ) {
     const res = await axiosInstance.post(`/coding/admin/attempts/${attemptId}/proctor-action`, payload, {
       headers: authHeaders(),
     });
+    return res.data;
+  },
+
+  async bulkAllowReattempt(
+    attemptIds: string[]
+  ): Promise<{ success: boolean; deletedCount: number; requestedCount: number }> {
+    const res = await axiosInstance.post(
+      "/coding/admin/attempts/bulk-reattempt",
+      { attemptIds },
+      { headers: authHeaders() }
+    );
     return res.data;
   },
 

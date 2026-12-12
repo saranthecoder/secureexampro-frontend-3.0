@@ -16,6 +16,7 @@ import {
   Unlock,
   Code2,
   X,
+  RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -89,17 +90,26 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
 
   const handleProctorAction = async (
     cand: CodingLiveMonitorCandidate,
-    action: "force_submit" | "terminate" | "clear_flag" | "unlock_submit" | "lock_submit"
+    action: "force_submit" | "terminate" | "clear_flag" | "unlock_submit" | "lock_submit" | "allow_reattempt"
   ) => {
     if (!cand.attemptId) return;
-    if (action === "force_submit" || action === "terminate") {
-      const label = action === "force_submit" ? "Force Submit Attempt" : "Terminate Attempt";
+    if (action === "force_submit" || action === "terminate" || action === "allow_reattempt") {
+      const label =
+        action === "force_submit"
+          ? "Force Submit Attempt"
+          : action === "terminate"
+            ? "Terminate Attempt"
+            : "Allow Reattempt";
       const confirm = await Swal.fire({
         title: `${label}?`,
-        text: `Apply '${label}' for ${cand.candidateName} (${cand.registerId || cand.candidateEmail})?`,
+        text:
+          action === "allow_reattempt"
+            ? `Reset ${cand.candidateName}'s previous attempt, submissions, and violation logs so they can start a fresh attempt using exam code?`
+            : `Apply '${label}' for ${cand.candidateName} (${cand.registerId || cand.candidateEmail})?`,
         icon: "warning",
         showCancelButton: true,
-        confirmButtonColor: action === "terminate" ? "#dc2626" : "#2563eb",
+        confirmButtonColor:
+          action === "terminate" ? "#dc2626" : action === "allow_reattempt" ? "#059669" : "#2563eb",
         confirmButtonText: `Yes, ${label}`,
       });
       if (!confirm.isConfirmed) return;
@@ -108,12 +118,25 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
     setActingId(cand.attemptId);
     try {
       await codingApi.executeProctorAction(cand.attemptId, { action });
-      if (inspectingCandidate?.attemptId === cand.attemptId && (action === "unlock_submit" || action === "lock_submit")) {
-        setInspectingCandidate((prev) =>
-          prev ? { ...prev, submitUnlocked: action === "unlock_submit" } : null
-        );
+      if (inspectingCandidate?.attemptId === cand.attemptId) {
+        if (action === "allow_reattempt") {
+          setInspectingCandidate(null);
+        } else if (action === "unlock_submit" || action === "lock_submit") {
+          setInspectingCandidate((prev) =>
+            prev ? { ...prev, submitUnlocked: action === "unlock_submit" } : null
+          );
+        }
       }
       await fetchMonitor();
+      if (action === "allow_reattempt") {
+        Swal.fire({
+          title: "Reattempt Granted",
+          text: `${cand.candidateName} can now re-enter using exam code for a fresh attempt.`,
+          icon: "success",
+          timer: 1800,
+          showConfirmButton: false,
+        });
+      }
     } catch (err: any) {
       Swal.fire("Action Failed", err?.response?.data?.message || "Could not update candidate attempt.", "error");
     } finally {
@@ -472,22 +495,6 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                             </span>
                           </td>
 
-                          <td className="px-4 py-3">
-                            {c.status === "in_progress" ? (
-                              c.submitUnlocked ? (
-                                <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] gap-1">
-                                  <Unlock className="h-3 w-3" /> Submit Active
-                                </Badge>
-                              ) : (
-                                <Badge className="bg-amber-100 text-amber-800 border border-amber-200 text-[10px] gap-1">
-                                  <Lock className="h-3 w-3" /> Locked (Pending Check)
-                                </Badge>
-                              )
-                            ) : (
-                              <span className="text-[11px] text-slate-400">—</span>
-                            )}
-                          </td>
-
                       <td className="px-4 py-3">
                         {c.status === "in_progress" ? (
                           c.submitUnlocked ? (
@@ -521,8 +528,8 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                       </td>
 
                       <td className="px-4 py-3 text-right">
-                        {c.attemptId && (c.status === "in_progress" || c.flaggedForReview) ? (
-                          <div className="flex items-center justify-end gap-1.5">
+                        {c.attemptId ? (
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {c.flaggedForReview && (
                               <Button
                                 type="button"
@@ -590,6 +597,17 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                                 </Button>
                               </>
                             )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={actingId === c.attemptId}
+                              onClick={() => handleProctorAction(c, "allow_reattempt")}
+                              className="h-7 text-[10px] text-indigo-700 border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 font-bold gap-1"
+                              title="Reset this student's attempt so they can take the coding exam again"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Reattempt
+                            </Button>
                           </div>
                         ) : (
                           <span className="text-[11px] text-slate-400">—</span>

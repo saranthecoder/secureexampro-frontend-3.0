@@ -27,6 +27,7 @@ import {
   KeyRound,
   FileCode2,
   SlidersHorizontal,
+  RotateCcw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -73,6 +74,9 @@ export const CodingAdminReports: React.FC = () => {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailData, setDetailData] = useState<CodingDetailedCandidateReportPayload | null>(null);
   const [selectedQuestionIdx, setSelectedQuestionIdx] = useState(0);
+  const [selectedResultIds, setSelectedResultIds] = useState<string[]>([]);
+  const [reattemptingId, setReattemptingId] = useState<string | null>(null);
+  const [bulkReattempting, setBulkReattempting] = useState(false);
 
   useEffect(() => {
     const ensureSession = async () => {
@@ -117,6 +121,8 @@ export const CodingAdminReports: React.FC = () => {
     try {
       const res = await codingApi.getAdminReportsOverview(buildFilterParams());
       setData(res);
+      const validIds = new Set((res?.candidateResults || []).map((r) => String(r.attemptId)));
+      setSelectedResultIds((prev) => prev.filter((id) => validIds.has(id)));
     } catch (err: any) {
       if (err?.response?.status === 401) {
         setHasToken(false);
@@ -169,6 +175,74 @@ export const CodingAdminReports: React.FC = () => {
       Swal.fire("Access Denied / Error", err?.response?.data?.message || "Unable to fetch candidate detailed report.", "error");
     } finally {
       setLoadingDetail(false);
+    }
+  };
+
+  const handleAllowReattempt = async (
+    attemptId: string,
+    candidateName: string,
+    examCodeLabel: string
+  ) => {
+    const confirm = await Swal.fire({
+      title: "Allow Student Reattempt?",
+      text: `Reset ${candidateName}'s previous attempt, submissions, and violation logs for [${examCodeLabel}] so they can re-enter with the exam code and start fresh?`,
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#059669",
+      confirmButtonText: "Yes, Allow Reattempt",
+    });
+    if (!confirm.isConfirmed) return;
+
+    setReattemptingId(attemptId);
+    try {
+      await codingApi.executeProctorAction(attemptId, { action: "allow_reattempt" });
+      if (detailOpen && detailData?.attempt?._id === attemptId) {
+        setDetailOpen(false);
+        setDetailData(null);
+      }
+      await loadReports();
+      Swal.fire({
+        title: "Reattempt Enabled",
+        text: `${candidateName} can now start a fresh attempt for [${examCodeLabel}].`,
+        icon: "success",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Reattempt Failed", err?.response?.data?.message || "Unable to reset candidate attempt.", "error");
+    } finally {
+      setReattemptingId(null);
+    }
+  };
+
+  const handleBulkReattempt = async () => {
+    if (selectedResultIds.length === 0) return;
+    const confirm = await Swal.fire({
+      title: `Allow Reattempt for ${selectedResultIds.length} Student(s)?`,
+      text: "This clears the selected candidates' previous attempts, submissions, and violation logs so they can start fresh.",
+      icon: "warning",
+      showCancelButton: true,
+      confirmButtonColor: "#059669",
+      confirmButtonText: `Yes, Allow Reattempt (${selectedResultIds.length})`,
+    });
+    if (!confirm.isConfirmed) return;
+
+    setBulkReattempting(true);
+    try {
+      const res = await codingApi.bulkAllowReattempt(selectedResultIds);
+      setSelectedResultIds([]);
+      await loadReports();
+      Swal.fire({
+        title: "Bulk Reattempt Enabled",
+        text: `${res.deletedCount} student attempt(s) cleared for reattempt.`,
+        icon: "success",
+        timer: 2000,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Bulk Reattempt Failed", err?.response?.data?.message || "Unable to reset selected attempts.", "error");
+    } finally {
+      setBulkReattempting(false);
     }
   };
 
@@ -531,77 +605,161 @@ export const CodingAdminReports: React.FC = () => {
               No candidate records match the selected filters.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3 font-bold">Candidate</th>
-                    <th className="px-4 py-3 font-bold">Examination</th>
-                    <th className="px-4 py-3 font-bold">Score</th>
-                    <th className="px-4 py-3 font-bold">%</th>
-                    <th className="px-4 py-3 font-bold">Attempted / Pass / Fail</th>
-                    <th className="px-4 py-3 font-bold">Status</th>
-                    <th className="px-4 py-3 font-bold text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {data?.candidateResults.map((row) => (
-                    <tr key={row.attemptId} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3">
-                        <div className="font-bold text-slate-900">{row.candidateName}</div>
-                        <div className="text-[11px] font-mono text-slate-500">
-                          {row.candidateId} • {row.candidateEmail}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-800">{row.examTitle}</div>
-                        <div className="text-[11px] font-mono text-slate-400">
-                          {row.examCode} {row.batch ? `• ${row.batch}` : ""}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 font-mono font-bold text-slate-900">
-                        {row.totalScore} / {row.maxScore}
-                      </td>
-                      <td className="px-4 py-3 font-mono font-bold text-indigo-700">{row.percentage}%</td>
-                      <td className="px-4 py-3 font-mono text-[11px]">
-                        <span className="text-slate-700">{row.questionsAttempted} Att</span> /{" "}
-                        <span className="text-emerald-700 font-bold">{row.questionsPassed} Pass</span> /{" "}
-                        <span className="text-red-600 font-bold">{row.questionsFailed} Fail</span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge
-                          className={
-                            row.completionStatus === "submitted"
-                              ? "bg-emerald-100 text-emerald-800 text-[10px]"
-                              : row.completionStatus === "terminated"
-                              ? "bg-red-100 text-red-800 text-[10px]"
-                              : "bg-amber-100 text-amber-800 text-[10px]"
+            <>
+              {selectedResultIds.length > 0 && (
+                <div className="px-4 py-2.5 bg-emerald-50/70 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-emerald-900">
+                    {selectedResultIds.length} candidate(s) selected for Admin action
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={bulkReattempting}
+                      onClick={handleBulkReattempt}
+                      className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1"
+                    >
+                      <RotateCcw className="h-3 w-3" /> Allow Reattempt ({selectedResultIds.length})
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={bulkReattempting}
+                      onClick={() => setSelectedResultIds([])}
+                      className="h-7 px-2 text-[11px] text-slate-600"
+                    >
+                      Clear
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                    <tr>
+                      <th className="pl-4 pr-2 py-3 w-9">
+                        <input
+                          type="checkbox"
+                          checked={
+                            (data?.candidateResults.length || 0) > 0 &&
+                            (data?.candidateResults || []).every((r) =>
+                              selectedResultIds.includes(String(r.attemptId))
+                            )
                           }
-                        >
-                          {row.completionStatus}
-                        </Badge>
-                        {row.violationCount > 0 && (
-                          <span className="ml-1.5 text-[10px] font-mono text-amber-700 font-bold">
-                            ({row.violationCount} ev)
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleOpenCandidateDetail(row)}
-                          className="h-7 text-[11px] gap-1"
-                        >
-                          <Eye className="h-3.5 w-3.5 text-indigo-600" /> Detailed Report
-                        </Button>
-                      </td>
+                          onChange={() => {
+                            const allIds = (data?.candidateResults || []).map((r) => String(r.attemptId));
+                            const allChecked =
+                              allIds.length > 0 && allIds.every((id) => selectedResultIds.includes(id));
+                            setSelectedResultIds(allChecked ? [] : allIds);
+                          }}
+                          aria-label="Select all candidate attempts"
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+                        />
+                      </th>
+                      <th className="px-4 py-3 font-bold">Candidate</th>
+                      <th className="px-4 py-3 font-bold">Examination</th>
+                      <th className="px-4 py-3 font-bold">Score</th>
+                      <th className="px-4 py-3 font-bold">%</th>
+                      <th className="px-4 py-3 font-bold">Attempted / Pass / Fail</th>
+                      <th className="px-4 py-3 font-bold">Status</th>
+                      <th className="px-4 py-3 font-bold text-right">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {data?.candidateResults.map((row) => {
+                      const isRowChecked = selectedResultIds.includes(String(row.attemptId));
+                      return (
+                        <tr key={row.attemptId} className={`hover:bg-slate-50/70 ${isRowChecked ? "bg-emerald-50/40" : ""}`}>
+                          <td className="pl-4 pr-2 py-3">
+                            <input
+                              type="checkbox"
+                              checked={isRowChecked}
+                              onChange={() =>
+                                setSelectedResultIds((prev) =>
+                                  prev.includes(String(row.attemptId))
+                                    ? prev.filter((id) => id !== String(row.attemptId))
+                                    : [...prev, String(row.attemptId)]
+                                )
+                              }
+                              aria-label={`Select ${row.candidateName}`}
+                              className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-900">{row.candidateName}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {row.candidateId} • {row.candidateEmail}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-800">{row.examTitle}</div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {row.examCode} {row.batch ? `• ${row.batch}` : ""}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono font-bold text-slate-900">
+                            {row.totalScore} / {row.maxScore}
+                          </td>
+                          <td className="px-4 py-3 font-mono font-bold text-indigo-700">{row.percentage}%</td>
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            <span className="text-slate-700">{row.questionsAttempted} Att</span> /{" "}
+                            <span className="text-emerald-700 font-bold">{row.questionsPassed} Pass</span> /{" "}
+                            <span className="text-red-600 font-bold">{row.questionsFailed} Fail</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge
+                              className={
+                                row.completionStatus === "submitted"
+                                  ? "bg-emerald-100 text-emerald-800 text-[10px]"
+                                  : row.completionStatus === "terminated"
+                                  ? "bg-red-100 text-red-800 text-[10px]"
+                                  : "bg-amber-100 text-amber-800 text-[10px]"
+                              }
+                            >
+                              {row.completionStatus}
+                            </Badge>
+                            {row.violationCount > 0 && (
+                              <span className="ml-1.5 text-[10px] font-mono text-amber-700 font-bold">
+                                ({row.violationCount} ev)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={reattemptingId === row.attemptId}
+                                onClick={() =>
+                                  handleAllowReattempt(row.attemptId, row.candidateName, row.examCode)
+                                }
+                                className="h-7 text-[11px] font-bold text-emerald-700 border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 gap-1"
+                                title="Reset previous attempt so this student can attend again"
+                              >
+                                <RotateCcw className={`h-3 w-3 ${reattemptingId === row.attemptId ? "animate-spin" : ""}`} />
+                                Allow Reattempt
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => handleOpenCandidateDetail(row)}
+                                className="h-7 text-[11px] gap-1"
+                              >
+                                <Eye className="h-3.5 w-3.5 text-indigo-600" /> Detailed Report
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </Card>
       )}
@@ -793,9 +951,28 @@ export const CodingAdminReports: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <button type="button" onClick={() => setDetailOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800">
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {detailData && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={reattemptingId === detailData.attempt._id}
+                    onClick={() =>
+                      handleAllowReattempt(
+                        detailData.attempt._id,
+                        detailData.candidate.name,
+                        detailData.exam.examCode
+                      )
+                    }
+                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Allow Reattempt
+                  </Button>
+                )}
+                <button type="button" onClick={() => setDetailOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             {loadingDetail || !detailData ? (

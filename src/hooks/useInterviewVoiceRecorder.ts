@@ -13,9 +13,12 @@ export type VoiceRecorderPhase =
 export type MicrophonePermissionState = "unknown" | "granted" | "denied" | "unavailable";
 
 const SPEECH_LANG_MAP: Record<string, string> = {
-  english: "en-IN",
-  "english (india)": "en-IN",
+  // Default English variants to en-US for Web Speech API accuracy on technical English words;
+  // candidate can still switch between en-US, en-IN, and en-GB directly in the UI.
+  english: "en-US",
+  "english (india)": "en-US",
   "english (us)": "en-US",
+  "english (uk)": "en-GB",
   hindi: "hi-IN",
   tamil: "ta-IN",
   telugu: "te-IN",
@@ -23,7 +26,38 @@ const SPEECH_LANG_MAP: Record<string, string> = {
 
 export function mapLanguageToSpeechLocale(languageLabel?: string): string {
   const key = String(languageLabel || "English").trim().toLowerCase();
-  return SPEECH_LANG_MAP[key] || "en-IN";
+  return SPEECH_LANG_MAP[key] || "en-US";
+}
+
+export function normalizeEnglishTechnicalTranscript(rawText: string): string {
+  let text = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+
+  const rules: Array<[RegExp, string]> = [
+    [/\b(?:j[\s.-]*d[\s.-]*k)\b/gi, "JDK"],
+    [/\b(?:j[\s.-]*r[\s.-]*e)\b/gi, "JRE"],
+    [/\b(?:j[\s.-]*v[\s.-]*m)\b/gi, "JVM"],
+    [/\b(?:j[\s.-]*d[\s.-]*b[\s.-]*c)\b/gi, "JDBC"],
+    [/\b(?:o[\s.-]+o[\s.-]+p)\b/gi, "OOP"],
+    [/\b(?:o[\s.-]+o[\s.-]+p[\s.-]*s)\b/gi, "OOPs"],
+    [/\b(?:a[\s.-]+p[\s.-]+i)\b/gi, "API"],
+    [/\b(?:a[\s.-]+p[\s.-]+i[\s.-]*s)\b/gi, "APIs"],
+    [/\b(?:s[\s.-]+q[\s.-]+l)\b/gi, "SQL"],
+    [/\bmy[\s-]+sequel\b/gi, "MySQL"],
+    [/\b(?:h[\s.-]+t[\s.-]+m[\s.-]+l)\b/gi, "HTML"],
+    [/\b(?:c[\s.-]+s[\s.-]+s)\b/gi, "CSS"],
+    [/\b(?:d[\s.-]+s[\s.-]+a)\b/gi, "DSA"],
+    [/\bbyte[\s-]+code\b/gi, "bytecode"],
+    [/\bjava[\s-]+script\b/gi, "JavaScript"],
+    [/\btype[\s-]+script\b/gi, "TypeScript"],
+    [/\bspring[\s-]+boot\b/gi, "Spring Boot"],
+    [/\breact[\s-]+j[\s.-]*s\b/gi, "ReactJS"],
+  ];
+
+  for (const [pattern, replacement] of rules) {
+    text = text.replace(pattern, replacement);
+  }
+  return text.replace(/\s+/g, " ").trim();
 }
 
 interface UseInterviewVoiceRecorderOptions {
@@ -55,6 +89,7 @@ export function useInterviewVoiceRecorder({
 }: UseInterviewVoiceRecorderOptions) {
   const [phase, setPhase] = useState<VoiceRecorderPhase>("idle");
   const [permissionState, setPermissionState] = useState<MicrophonePermissionState>("unknown");
+  const [selectedLocale, setSelectedLocale] = useState<string>(() => mapLanguageToSpeechLocale(languageLabel));
   const [volumeLevel, setVolumeLevel] = useState<number>(0);
   const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
   const [silenceSeconds, setSilenceSeconds] = useState<number>(0);
@@ -75,9 +110,15 @@ export function useInterviewVoiceRecorder({
   const vadTimerRef = useRef<number | null>(null);
   const clockTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<any>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const stopFlushTimerRef = useRef<number | null>(null);
 
-  const liveFinalRef = useRef<string>("");
-  const liveInterimRef = useRef<string>("");
+  // Transcript accumulators: accumulatedPrefix persists across Chrome auto-restarts
+  const accumulatedPrefixRef = useRef<string>("");
+  const currentRecFinalRef = useRef<string>("");
+  const currentRecInterimRef = useRef<string>("");
+  const wantRecognitionActiveRef = useRef<boolean>(false);
+
   const hasSpokenRef = useRef<boolean>(false);
   const noiseDetectedRef = useRef<boolean>(false);
   const recordingStartMsRef = useRef<number>(0);
@@ -92,9 +133,49 @@ export function useInterviewVoiceRecorder({
   const onTranscriptReadyRef = useRef(onTranscriptReady);
   onTranscriptReadyRef.current = onTranscriptReady;
 
-  const speechLocale = mapLanguageToSpeechLocale(languageLabel);
+  const speechLocale = selectedLocale;
+
+  useEffect(() => {
+    setSelectedLocale(mapLanguageToSpeechLocale(languageLabel));
+  }, [languageLabel]);
+
+  const computeCombinedTranscript = useCallback((locale: string) => {
+    const raw = [
+      accumulatedPrefixRef.current,
+      currentRecFinalRef.current,
+      currentRecInterimRef.current,
+    ]
+      .filter((part) => Boolean(part && part.trim()))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (locale.toLowerCase().startsWith("en")) {
+      return normalizeEnglishTechnicalTranscript(raw);
+    }
+    return raw;
+  }, []);
+
+  const syncDisplayedTranscript = useCallback(() => {
+    const combinedFinal = [accumulatedPrefixRef.current, currentRecFinalRef.current]
+      .filter((p) => Boolean(p && p.trim()))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    setLiveFinalTranscript(combinedFinal);
+    setLiveInterimTranscript(currentRecInterimRef.current.trim());
+  }, []);
 
   const releaseMediaResources = useCallback(() => {
+    wantRecognitionActiveRef.current = false;
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (stopFlushTimerRef.current !== null) {
+      window.clearTimeout(stopFlushTimerRef.current);
+      stopFlushTimerRef.current = null;
+    }
     if (vadTimerRef.current !== null) {
       window.clearInterval(vadTimerRef.current);
       vadTimerRef.current = null;
@@ -130,6 +211,7 @@ export function useInterviewVoiceRecorder({
   useEffect(() => {
     return () => {
       stoppingModeRef.current = "discard";
+      wantRecognitionActiveRef.current = false;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         try {
           mediaRecorderRef.current.stop();
@@ -153,12 +235,16 @@ export function useInterviewVoiceRecorder({
           mimeType: blob.type || "audio/webm",
         });
 
-        const finalText = String(res.transcript || clientTranscriptText || "").trim();
+        const rawFinal = String(res.transcript || clientTranscriptText || "").trim();
+        const finalText = speechLocale.toLowerCase().startsWith("en")
+          ? normalizeEnglishTechnicalTranscript(rawFinal)
+          : rawFinal;
+
         if (!finalText) {
           setPhase("error");
           setErrorMessage(
             res.fallbackNote ||
-              "No clear speech detected in the recording. Retry speaking or type your response below."
+              "No clear English speech detected. Please speak clearly near your microphone or type your response below."
           );
           return;
         }
@@ -180,44 +266,172 @@ export function useInterviewVoiceRecorder({
         setErrorMessage(
           err?.response?.data?.message ||
             err?.message ||
-            "Audio transcription failed due to a network issue. Click Retry Transcription or edit manually."
+            "Audio transcription failed due to a network issue. Click Retry Upload or edit manually."
         );
       }
     },
-    []
+    [speechLocale]
   );
 
   const retryLastTranscription = useCallback(async () => {
     if (!lastRecordedBlobRef.current) return;
-    const combined = `${liveFinalRef.current} ${liveInterimRef.current}`.trim();
+    const combined = computeCombinedTranscript(speechLocale);
     const durationSec = recordingSeconds || 5;
     await uploadAndTranscribeBlob(lastRecordedBlobRef.current, combined, durationSec);
-  }, [uploadAndTranscribeBlob, recordingSeconds]);
+  }, [uploadAndTranscribeBlob, recordingSeconds, computeCombinedTranscript, speechLocale]);
+
+  const finalizeMediaRecorderStop = useCallback(() => {
+    const mr = mediaRecorderRef.current;
+    if (mr && mr.state !== "inactive") {
+      try {
+        mr.stop();
+      } catch {
+        releaseMediaResources();
+      }
+    } else {
+      releaseMediaResources();
+      if (stoppingModeRef.current === "discard") {
+        setPhase("idle");
+      }
+    }
+  }, [releaseMediaResources]);
 
   const stopRecording = useCallback(
     (discard = false) => {
       stoppingModeRef.current = discard ? "discard" : "transcribe";
-      const mr = mediaRecorderRef.current;
-      if (mr && mr.state !== "inactive") {
-        try {
-          mr.stop();
-        } catch {
-          releaseMediaResources();
+      wantRecognitionActiveRef.current = false;
+
+      if (restartTimerRef.current !== null) {
+        window.clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+
+      if (discard) {
+        if (stopFlushTimerRef.current !== null) {
+          window.clearTimeout(stopFlushTimerRef.current);
+          stopFlushTimerRef.current = null;
         }
+        finalizeMediaRecorderStop();
+        return;
+      }
+
+      // Allow Web Speech API ~320ms to flush its final buffered words before stopping MediaRecorder
+      if (recognitionRef.current && mediaRecorderRef.current?.state === "recording") {
+        setPhase("processing_stt");
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+        if (stopFlushTimerRef.current !== null) {
+          window.clearTimeout(stopFlushTimerRef.current);
+        }
+        stopFlushTimerRef.current = window.setTimeout(() => {
+          stopFlushTimerRef.current = null;
+          finalizeMediaRecorderStop();
+        }, 320);
       } else {
-        releaseMediaResources();
-        if (discard) setPhase("idle");
+        finalizeMediaRecorderStop();
       }
     },
-    [releaseMediaResources]
+    [finalizeMediaRecorderStop]
   );
 
   // Immediately abort any active microphone stream if AI interviewer begins speaking
   useEffect(() => {
-    if (lockedByInterviewer && (phase === "listening_silence" || phase === "student_speaking" || phase === "requesting_permission")) {
+    if (
+      lockedByInterviewer &&
+      (phase === "listening_silence" || phase === "student_speaking" || phase === "requesting_permission")
+    ) {
       stopRecording(true);
     }
   }, [lockedByInterviewer, phase, stopRecording]);
+
+  const spawnSpeechRecognitionInstance = useCallback(
+    (locale: string) => {
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (!SpeechRec || !wantRecognitionActiveRef.current) return;
+
+      try {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.maxAlternatives = 3;
+        rec.lang = locale;
+
+        rec.onresult = (event: any) => {
+          let finalParts: string[] = [];
+          let interimParts: string[] = [];
+
+          for (let i = 0; i < event.results.length; i++) {
+            const resultObj = event.results[i];
+            const txt = String(resultObj?.[0]?.transcript || "").trim();
+            if (!txt) continue;
+            if (resultObj.isFinal) {
+              finalParts.push(txt);
+            } else {
+              interimParts.push(txt);
+            }
+          }
+
+          currentRecFinalRef.current = finalParts.join(" ").trim();
+          currentRecInterimRef.current = interimParts.join(" ").trim();
+          syncDisplayedTranscript();
+
+          if (currentRecFinalRef.current || currentRecInterimRef.current) {
+            if (!hasSpokenRef.current) {
+              hasSpokenRef.current = true;
+              setHasSpoken(true);
+              setPhase("student_speaking");
+              onSpeechStartedRef.current?.();
+            }
+            lastVoiceActivityMsRef.current = Date.now();
+          }
+        };
+
+        rec.onerror = (ev: any) => {
+          const code = ev?.error;
+          if (code === "no-speech" || code === "aborted") {
+            return;
+          }
+          if (code === "audio-capture" || code === "not-allowed") {
+            setErrorMessage("Browser speech capture interrupted; audio recording is still active.");
+          } else if (code === "network" || code === "service-not-allowed") {
+            setErrorMessage("Browser speech recognition unavailable (network/policy). You can edit or type below.");
+          }
+        };
+
+        rec.onend = () => {
+          // Promote current session's final/interim words into the persistent prefix so pauses never lose text
+          const chunkToCommit = (currentRecFinalRef.current || currentRecInterimRef.current || "").trim();
+          if (chunkToCommit) {
+            accumulatedPrefixRef.current = `${accumulatedPrefixRef.current} ${chunkToCommit}`
+              .replace(/\s+/g, " ")
+              .trim();
+            currentRecFinalRef.current = "";
+            currentRecInterimRef.current = "";
+            syncDisplayedTranscript();
+          }
+
+          if (recognitionRef.current === rec) {
+            recognitionRef.current = null;
+          }
+
+          // Chrome auto-ends continuous SpeechRecognition on pauses; restart seamlessly while recording continues
+          if (wantRecognitionActiveRef.current) {
+            restartTimerRef.current = window.setTimeout(() => {
+              restartTimerRef.current = null;
+              if (wantRecognitionActiveRef.current) {
+                spawnSpeechRecognitionInstance(locale);
+              }
+            }, 120);
+          }
+        };
+
+        rec.start();
+        recognitionRef.current = rec;
+      } catch {}
+    },
+    [syncDisplayedTranscript]
+  );
 
   const startRecording = useCallback(async () => {
     if (lockedByInterviewer) {
@@ -241,8 +455,9 @@ export function useInterviewVoiceRecorder({
     setNoiseDetected(false);
     setLiveFinalTranscript("");
     setLiveInterimTranscript("");
-    liveFinalRef.current = "";
-    liveInterimRef.current = "";
+    accumulatedPrefixRef.current = "";
+    currentRecFinalRef.current = "";
+    currentRecInterimRef.current = "";
     hasSpokenRef.current = false;
     noiseDetectedRef.current = false;
     chunksRef.current = [];
@@ -323,51 +538,9 @@ export function useInterviewVoiceRecorder({
         }, 120);
       }
 
-      // Live browser SpeechRecognition captions (progressive enhancement)
-      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (SpeechRec) {
-        try {
-          const rec = new SpeechRec();
-          rec.continuous = true;
-          rec.interimResults = true;
-          rec.lang = speechLocale;
-
-          rec.onresult = (event: any) => {
-            let finalChunk = "";
-            let interimChunk = "";
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-              const txt = event.results[i][0]?.transcript || "";
-              if (event.results[i].isFinal) {
-                finalChunk += `${txt} `;
-              } else {
-                interimChunk += txt;
-              }
-            }
-            if (finalChunk.trim()) {
-              liveFinalRef.current = `${liveFinalRef.current} ${finalChunk}`.trim();
-              setLiveFinalTranscript(liveFinalRef.current);
-              if (!hasSpokenRef.current) {
-                hasSpokenRef.current = true;
-                setHasSpoken(true);
-                setPhase("student_speaking");
-                onSpeechStartedRef.current?.();
-              }
-              lastVoiceActivityMsRef.current = Date.now();
-            }
-            liveInterimRef.current = interimChunk;
-            setLiveInterimTranscript(interimChunk);
-          };
-
-          rec.onerror = (ev: any) => {
-            if (ev?.error === "audio-capture" || ev?.error === "not-allowed") {
-              setErrorMessage("Live browser speech capture interrupted; audio is still recording safely.");
-            }
-          };
-
-          rec.start();
-          recognitionRef.current = rec;
-        } catch {}
-      }
+      // Live browser SpeechRecognition captions with auto-restart on pauses
+      wantRecognitionActiveRef.current = true;
+      spawnSpeechRecognitionInstance(speechLocale);
 
       // Capture high-compatibility MediaRecorder blob
       const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -384,7 +557,7 @@ export function useInterviewVoiceRecorder({
       mr.onstop = async () => {
         const mode = stoppingModeRef.current;
         const durationSec = Math.max(1, Math.round((Date.now() - recordingStartMsRef.current) / 1000));
-        const combinedTranscript = `${liveFinalRef.current} ${liveInterimRef.current}`.trim();
+        const combinedTranscript = computeCombinedTranscript(speechLocale);
         const blob = new Blob(chunksRef.current, { type: mr.mimeType || "audio/webm" });
 
         releaseMediaResources();
@@ -414,7 +587,6 @@ export function useInterviewVoiceRecorder({
         const elapsed = Math.floor((Date.now() - recordingStartMsRef.current) / 1000);
         setRecordingSeconds(elapsed);
         if (elapsed >= maxAnswerDurationSeconds) {
-          // Enforce maximum answer duration timeout cleanly -> finalize & review
           stopRecording(false);
         }
       }, 500);
@@ -444,14 +616,17 @@ export function useInterviewVoiceRecorder({
     releaseMediaResources,
     stopRecording,
     uploadAndTranscribeBlob,
+    spawnSpeechRecognitionInstance,
+    computeCombinedTranscript,
   ]);
 
   const resetForRetry = useCallback(async () => {
     stopRecording(true);
     setLiveFinalTranscript("");
     setLiveInterimTranscript("");
-    liveFinalRef.current = "";
-    liveInterimRef.current = "";
+    accumulatedPrefixRef.current = "";
+    currentRecFinalRef.current = "";
+    currentRecInterimRef.current = "";
     lastRecordedBlobRef.current = null;
     setHasRetriableBlob(false);
     setErrorMessage(null);
@@ -462,6 +637,7 @@ export function useInterviewVoiceRecorder({
     phase,
     permissionState,
     speechLocale,
+    setSpeechLocale: setSelectedLocale,
     volumeLevel,
     recordingSeconds,
     silenceSeconds,

@@ -160,13 +160,14 @@ export const InterviewDetailedReportView: React.FC<InterviewDetailedReportViewPr
 
           <div className="p-3 rounded-xl bg-white/10 border border-white/10">
             <div className="text-[10px] uppercase text-slate-300 font-semibold flex items-center gap-1">
-              <Award className="h-3 w-3 text-emerald-300" /> Overall Score
+              <Award className="h-3 w-3 text-emerald-300" /> Overall Score (Out of 100)
             </div>
             <div className="text-xl font-black text-emerald-300 mt-0.5">
-              {report.totalScore} / {report.maxScore}
+              {report.maxScore === 100 ? report.totalScore : Number(report.percentage || 0).toFixed(1)} / 100
             </div>
             <div className="text-[10px] text-slate-200 font-semibold">
-              {report.percentage}% (Pass: {report.passingMarks})
+              {report.maxScore !== 100 ? `Raw: ${report.totalScore}/${report.maxScore} • ` : ""}
+              {report.percentage}% (Pass: {report.maxScore === 100 ? report.passingMarks : 50}/100)
             </div>
           </div>
 

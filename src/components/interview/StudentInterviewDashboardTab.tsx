@@ -175,7 +175,7 @@ export const StudentInterviewDashboardTab: React.FC = () => {
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                     {iv.latestReport ? (
                       <div className="text-[11px] font-bold text-emerald-700">
-                        Last Score: {iv.latestReport.totalScore}/{iv.latestReport.maxScore} ({iv.latestReport.percentage}%)
+                        Last Score: {iv.latestReport.maxScore === 100 ? `${iv.latestReport.totalScore}/100` : `${Number(iv.latestReport.percentage || 0).toFixed(1)}/100`} ({iv.latestReport.percentage}%)
                       </div>
                     ) : (
                       <span className="text-[11px] text-slate-400">Total Marks: {iv.totalMarks}</span>
@@ -239,7 +239,9 @@ export const StudentInterviewDashboardTab: React.FC = () => {
                       </div>
                     </td>
                     <td className="px-5 py-3.5 text-center font-black text-slate-900">
-                      {rep.totalScore} / {rep.maxScore} ({rep.percentage}%)
+                      {rep.maxScore === 100
+                        ? `${rep.totalScore} / 100 (${rep.percentage}%)`
+                        : `${Number(rep.percentage || 0).toFixed(1)} / 100 (${rep.totalScore}/${rep.maxScore})`}
                     </td>
                     <td className="px-5 py-3.5 text-center font-semibold">
                       {rep.questionsAnswered} / {rep.questionsTotal}
@@ -292,7 +294,9 @@ export const StudentInterviewDashboardTab: React.FC = () => {
               <span>{selectedReport?.interviewTitle || "Interview Evaluation Scorecard"}</span>
               {selectedReport && (
                 <Badge className="bg-indigo-100 text-indigo-800 border-indigo-200 text-xs">
-                  {selectedReport.totalScore} / {selectedReport.maxScore} ({selectedReport.percentage}%)
+                  {selectedReport.maxScore === 100
+                    ? `${selectedReport.totalScore} / 100 (${selectedReport.percentage}%)`
+                    : `${Number(selectedReport.percentage || 0).toFixed(1)} / 100 (Raw: ${selectedReport.totalScore}/${selectedReport.maxScore})`}
                 </Badge>
               )}
             </DialogTitle>
