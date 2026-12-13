@@ -16,11 +16,8 @@ import {
   FileSpreadsheet,
   GitCompare,
   KeyRound,
-  Lock,
   RefreshCw,
   Search,
-  SlidersHorizontal,
-  Unlock,
   Volume2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,7 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
-import { codingApi, getCodingToken } from "@/services/codingApi";
+import { isCodingTokenValid, getCodingToken } from "@/services/codingApi";
 import { interviewApi } from "@/services/interviewApi";
 import {
   InterviewAdminDetailedReportPayload,
@@ -42,12 +39,22 @@ import Swal from "sweetalert2";
 type AnalyticsSubTab = "overview" | "candidates" | "topics" | "compare";
 
 export const InterviewAnalyticsDashboard: React.FC = () => {
-  const [hasToken, setHasToken] = useState(!!getCodingToken());
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authenticating, setAuthenticating] = useState(false);
+  const [hasToken, setHasToken] = useState(() => isCodingTokenValid(getCodingToken()));
+  const [resolvingSession, setResolvingSession] = useState(true);
 
-  const [subTab, setSubTab] = useState<AnalyticsSubTab>("overview");
+  const [subTab, setSubTabState] = useState<AnalyticsSubTab>(() => {
+    const saved =
+      typeof window !== "undefined" ? sessionStorage.getItem("sep_interview_analytics_tab") : null;
+    return saved === "overview" || saved === "candidates" || saved === "topics" || saved === "compare"
+      ? saved
+      : "overview";
+  });
+  const setSubTab = useCallback((next: AnalyticsSubTab) => {
+    setSubTabState(next);
+    try {
+      sessionStorage.setItem("sep_interview_analytics_tab", next);
+    } catch {}
+  }, []);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState<"csv" | "xlsx" | null>(null);
 
@@ -72,9 +79,16 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
   const [terminatingSessionId, setTerminatingSessionId] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    setResolvingSession(true);
     interviewApi.ensureAdminSession().then((ok) => {
-      if (ok || getCodingToken()) setHasToken(true);
+      if (!active) return;
+      setHasToken(Boolean(ok || isCodingTokenValid(getCodingToken())));
+      setResolvingSession(false);
     });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadOverview = useCallback(async () => {
@@ -92,6 +106,22 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
       setOverview(res);
     } catch (err: any) {
       if (err?.response?.status === 401) {
+        const refreshed = await interviewApi.ensureAdminSession(true);
+        if (refreshed) {
+          try {
+            const res = await interviewApi.getAdminAnalyticsOverview({
+              templateId: templateId || undefined,
+              category: category !== "ALL" ? category : undefined,
+              status: status !== "all" ? status : undefined,
+              search: search.trim() || undefined,
+              dateFrom: dateFrom || undefined,
+              dateTo: dateTo || undefined,
+            });
+            setOverview(res);
+            setHasToken(true);
+            return;
+          } catch {}
+        }
         setHasToken(false);
       } else {
         console.error("Failed to load interview analytics:", err);
@@ -128,19 +158,6 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
     }
   }, [hasToken, subTab, loadComparison]);
 
-  const handleManualUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthenticating(true);
-    try {
-      await codingApi.issueToken({ email: authEmail.trim(), password: authPassword });
-      setHasToken(true);
-    } catch (err: any) {
-      Swal.fire("Authentication Failed", err?.response?.data?.message || "Invalid credentials.", "error");
-    } finally {
-      setAuthenticating(false);
-    }
-  };
-
   const handleExport = async (format: "csv" | "xlsx") => {
     setExporting(format);
     try {
@@ -174,19 +191,6 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
       setDetailOpen(false);
     } finally {
       setLoadingDetail(false);
-    }
-  };
-
-  const handleToggleRelease = async (sessionId: string, nextRelease: boolean) => {
-    try {
-      await interviewApi.toggleReportRelease(sessionId, nextRelease);
-      await loadOverview();
-      if (detailData && detailData.report.sessionId === sessionId) {
-        const refreshed = await interviewApi.getDetailedAdminReport(sessionId);
-        setDetailData(refreshed);
-      }
-    } catch (err: any) {
-      Swal.fire("Update Failed", err?.response?.data?.message || "Unable to change release visibility.", "error");
     }
   };
 
@@ -275,38 +279,51 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
     );
   };
 
+  if (resolvingSession) {
+    return (
+      <div className="space-y-3">
+        <KpiGridSkeleton count={4} compact />
+        <TableSkeleton rows={4} cols={5} />
+      </div>
+    );
+  }
+
   if (!hasToken) {
     return (
       <Card className="max-w-md mx-auto mt-10 border-slate-200 shadow-sm">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <KeyRound className="h-5 w-5 text-indigo-600" />
-            Unlock Interview Analytics &amp; Reports
+            Admin Session Expired
           </CardTitle>
           <CardDescription className="text-xs">
-            Authenticate with your Admin or Examiner account to view candidate reports, audio audits, and comparisons.
+            Your authorization token has expired. Click below to reconnect your Admin session.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleManualUnlock} className="space-y-3 text-left">
-            <Input
-              type="email"
-              required
-              placeholder="Admin or Examiner email"
-              value={authEmail}
-              onChange={(e) => setAuthEmail(e.target.value)}
-            />
-            <Input
-              type="password"
-              required
-              placeholder="Password"
-              value={authPassword}
-              onChange={(e) => setAuthPassword(e.target.value)}
-            />
-            <Button type="submit" disabled={authenticating} className="w-full bg-indigo-600 hover:bg-indigo-700">
-              {authenticating ? "Authenticating..." : "Open Interview Analytics"}
-            </Button>
-          </form>
+        <CardContent className="flex gap-2">
+          <Button
+            type="button"
+            onClick={async () => {
+              setResolvingSession(true);
+              const ok = await interviewApi.ensureAdminSession(true);
+              setHasToken(ok);
+              setResolvingSession(false);
+              if (!ok) window.location.href = "/coreadmin-login";
+            }}
+            className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-xs font-bold"
+          >
+            Reconnect Session
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              window.location.href = "/coreadmin-login";
+            }}
+            className="text-xs font-bold"
+          >
+            Go to Login
+          </Button>
         </CardContent>
       </Card>
     );
@@ -391,9 +408,9 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Compact Filter Bar & Sub-Tab Controls */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-3 shadow-sm">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+      {/* Compact Sub-Tab Navigation & Filters Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5 shadow-sm overflow-x-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-2.5">
           <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-xl gap-1">
             {(
               [
@@ -406,7 +423,7 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
               <button
                 key={id}
                 onClick={() => setSubTab(id)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
                   subTab === id ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
@@ -415,73 +432,6 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
-              <Input
-                placeholder="Search candidate, ID, title..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="pl-8 h-9 text-xs w-52"
-              />
-            </div>
-
-            <select
-              value={templateId}
-              onChange={(e) => setTemplateId(e.target.value)}
-              className="h-9 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white max-w-[200px]"
-            >
-              <option value="">All Interview Templates</option>
-              {(overview?.templates || []).map((t) => (
-                <option key={t._id} value={t._id}>
-                  [{t.interviewCode}] {t.title}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="h-9 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white"
-            >
-              <option value="ALL">All Categories</option>
-              {(overview?.categories || []).map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value)}
-              className="h-9 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white"
-            >
-              <option value="all">All Results</option>
-              <option value="passed">Passed Only</option>
-              <option value="needs_improvement">Needs Improvement</option>
-              <option value="unreleased">Hidden from Student</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Optional Date Filters */}
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          <span className="font-semibold">Date Window:</span>
-          <Input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
-            className="h-8 text-xs w-36"
-          />
-          <span>to</span>
-          <Input
-            type="date"
-            value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
-            className="h-8 text-xs w-36"
-          />
           {(templateId || category !== "ALL" || status !== "all" || search || dateFrom || dateTo || selectedSessionIds.length > 0) && (
             <Button
               size="sm"
@@ -495,11 +445,79 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                 setDateTo("");
                 setSelectedSessionIds([]);
               }}
-              className="h-8 text-xs text-indigo-600"
+              className="h-8 text-xs font-bold text-indigo-600 whitespace-nowrap"
             >
               Clear Filters
             </Button>
           )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-center">
+          <div className="relative lg:col-span-4">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <Input
+              placeholder="Search candidate, ID, or title..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-8 h-8 text-xs w-full"
+            />
+          </div>
+
+          <select
+            value={templateId}
+            onChange={(e) => setTemplateId(e.target.value)}
+            className="lg:col-span-4 h-8 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white w-full truncate"
+          >
+            <option value="">All Interview Templates</option>
+            {(overview?.templates || []).map((t) => (
+              <option key={t._id} value={t._id}>
+                [{t.interviewCode}] {t.title}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="lg:col-span-2 h-8 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white w-full truncate"
+          >
+            <option value="ALL">All Categories</option>
+            {(overview?.categories || []).map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className="lg:col-span-2 h-8 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white w-full"
+          >
+            <option value="all">All Results</option>
+            <option value="passed">Passed Only</option>
+            <option value="needs_improvement">Needs Improvement</option>
+            <option value="unreleased">Hidden</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+          <span className="font-semibold text-[11px] uppercase tracking-wider text-slate-400">Date Window:</span>
+          <Input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            title="From Date"
+            className="h-8 text-xs w-36"
+          />
+          <span>to</span>
+          <Input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            title="To Date"
+            className="h-8 text-xs w-36"
+          />
         </div>
 
         {/* TAB 1: OVERVIEW */}
@@ -677,14 +695,12 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                     <th className="px-4 py-3 text-center">Score &amp; %</th>
                     <th className="px-4 py-3 text-center">Questions</th>
                     <th className="px-4 py-3 text-center">Outcome</th>
-                    <th className="px-4 py-3 text-center">Student Access</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {overview.candidateReports.map((rep) => {
                     const checked = selectedSessionIds.includes(rep.sessionId);
-                    const released = rep.isReleasedToCandidate !== false;
                     return (
                       <tr key={rep._id} className="hover:bg-slate-50/80">
                         <td className="px-3 py-3 text-center">
@@ -699,7 +715,8 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900">{rep.candidateName || "Candidate"}</div>
                           <div className="text-[10px] text-slate-400 font-mono">
-                            {rep.registerId || rep.candidateEmail}
+                            {rep.registerId ? `${rep.registerId} • ` : ""}
+                            {rep.candidateEmail}
                           </div>
                         </td>
                         <td className="px-4 py-3">
@@ -727,20 +744,6 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                           >
                             {rep.recommendation}
                           </Badge>
-                        </td>
-                        <td className="px-4 py-3 text-center">
-                          <button
-                            onClick={() => handleToggleRelease(rep.sessionId, !released)}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
-                              released
-                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                : "bg-slate-100 text-slate-600 border-slate-300"
-                            }`}
-                            title="Toggle candidate visibility"
-                          >
-                            {released ? <Unlock className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />}
-                            {released ? "Visible" : "Hidden"}
-                          </button>
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center gap-1.5">
@@ -958,31 +961,6 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
           <DialogHeader>
             <DialogTitle className="flex items-center justify-between gap-2 text-base font-bold text-slate-900 pr-6">
               <span>Admin Detailed Candidate Report &amp; Evaluation Audit</span>
-              {detailData && (
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      handleToggleRelease(
-                        detailData.report.sessionId,
-                        detailData.report.isReleasedToCandidate === false
-                      )
-                    }
-                    className="h-8 text-xs font-bold gap-1"
-                  >
-                    {detailData.report.isReleasedToCandidate !== false ? (
-                      <>
-                        <Lock className="h-3.5 w-3.5" /> Hide from Student
-                      </>
-                    ) : (
-                      <>
-                        <Unlock className="h-3.5 w-3.5" /> Release to Student
-                      </>
-                    )}
-                  </Button>
-                </div>
-              )}
             </DialogTitle>
           </DialogHeader>
 

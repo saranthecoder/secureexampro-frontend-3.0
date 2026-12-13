@@ -45,7 +45,7 @@ export const InterviewTemplateModal: React.FC<Props> = ({
   const [interviewCode, setInterviewCode] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("Object-Oriented Programming");
-  const [totalDurationMinutes, setTotalDurationMinutes] = useState(25);
+  const [totalDurationMinutes, setTotalDurationMinutes] = useState(5);
   const [numberOfQuestions, setNumberOfQuestions] = useState(5);
   const [difficultyLevel, setDifficultyLevel] = useState<InterviewTemplateDifficulty>("Medium");
   const [allowedLanguage, setAllowedLanguage] = useState("English");
@@ -101,7 +101,7 @@ export const InterviewTemplateModal: React.FC<Props> = ({
       setInterviewCode("");
       setDescription("");
       setCategory(categories[0]?.name || "Object-Oriented Programming");
-      setTotalDurationMinutes(25);
+      setTotalDurationMinutes(5);
       setNumberOfQuestions(5);
       setDifficultyLevel("Medium");
       setAllowedLanguage("English");

@@ -32,10 +32,22 @@ const ProtectedRoute = ({
   role: "admin" | "examiner" | "student";
 }) => {
   const { user, isAuthenticated } = useAuth();
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
-  if (role === "admin" && user?.role !== "admin") return <Navigate to="/" replace />;
-  if (role === "examiner" && user?.role !== "examiner" && user?.role !== "admin") return <Navigate to="/" replace />;
-  if (role === "student" && !["student", "admin", "examiner"].includes(user?.role || "")) {
+  const isCoreAdminSession = localStorage.getItem("coreAdmin") === "true";
+  let storedUserRole = "";
+  try {
+    storedUserRole = JSON.parse(localStorage.getItem("user") || "{}")?.role || "";
+  } catch {
+    storedUserRole = "";
+  }
+  const effectiveRole = user?.role || storedUserRole || (isCoreAdminSession ? "admin" : "");
+  const effectiveAuthed = isAuthenticated || isCoreAdminSession || Boolean(effectiveRole);
+
+  if (!effectiveAuthed) return <Navigate to="/login" replace />;
+  if (role === "admin" && effectiveRole !== "admin") return <Navigate to="/" replace />;
+  if (role === "examiner" && effectiveRole !== "examiner" && effectiveRole !== "admin") {
+    return <Navigate to="/" replace />;
+  }
+  if (role === "student" && !["student", "admin", "examiner"].includes(effectiveRole)) {
     return <Navigate to="/" replace />;
   }
   return <>{children}</>;

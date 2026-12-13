@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Swal from "sweetalert2";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import BASE_URL from "@/config/api";
 import axiosInstance from "@/config/axiosClient";
 import CreateExamDialog from "@/components/CreateExamDialog";
@@ -11,6 +11,7 @@ import CodingAdminReports from "@/components/coding/CodingAdminReports";
 import InterviewManagementHub from "@/components/interview/InterviewManagementHub";
 import InterviewAnalyticsDashboard from "@/components/interview/InterviewAnalyticsDashboard";
 import StudentExamSimulatorTab from "@/components/StudentExamSimulatorTab";
+import { PaperCodeSetsBuilder, PaperCodeSet } from "@/components/PaperCodeSetsBuilder";
 import { codingApi, getCodingToken } from "@/services/codingApi";
 import { interviewApi } from "@/services/interviewApi";
 import Loader from "@/components/Loader";
@@ -44,6 +45,7 @@ import {
   Activity,
   Trash2,
   Plus,
+  UserPlus,
   Mail,
   RotateCcw,
   Code2,
@@ -63,6 +65,10 @@ import {
   Mic,
   MonitorCheck,
   Play,
+  Loader2,
+  XCircle,
+  Cpu,
+  Save,
 } from "lucide-react";
 
 function getGoogleDriveEmbedUrl(url: string): string {
@@ -87,9 +93,37 @@ function getGoogleDriveEmbedUrl(url: string): string {
 
 import { useAuth } from "@/contexts/AuthContext";
 import { Skeleton } from "@/components/ui/skeleton";
+import { isQaTestCandidateRow } from "@/utils/qaEmailFilter";
+
+const isPaperCodeType = (type?: string) =>
+  type === "paper_code" || type === "coding_hybrid";
+
+const ADMIN_TAB_KEYS = [
+  "dashboard",
+  "exams",
+  "paper_code",
+  "interviews",
+  "interview_analytics",
+  "monitoring",
+  "notepad_monitoring",
+  "coding_bank",
+  "coding_reports",
+  "set_allocation",
+  "student_test",
+  "examiners",
+  "students",
+  "bulk",
+  "settings",
+  "profile",
+  "questions",
+  "analysis",
+  "users_mgmt",
+] as const;
+type AdminTabKey = (typeof ADMIN_TAB_KEYS)[number];
 
 const AdminDashboard = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { logout } = useAuth();
   const [exams, setExams] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -253,7 +287,85 @@ const AdminDashboard = () => {
       setLoading(false);
     }
   }, []);
-  const [activeTab, setActiveTab] = useState<"dashboard" | "exams" | "paper_code" | "interviews" | "interview_analytics" | "monitoring" | "coding_bank" | "coding_reports" | "set_allocation" | "student_test" | "settings" | "profile" | "questions" | "analysis" | "users_mgmt">("dashboard");
+  const tabStorageKey = `sep_admin_tab_${typeof window !== "undefined" ? window.location.pathname : ""}`;
+  const rawInitialTabParam =
+    searchParams.get("tab") ||
+    (typeof window !== "undefined" ? sessionStorage.getItem(tabStorageKey) : null) ||
+    "dashboard";
+
+  const [examsSubTab, setExamsSubTab] = useState<"list" | "questions">(() =>
+    rawInitialTabParam === "questions" ? "questions" : "list"
+  );
+  const [paperCodeSubTab, setPaperCodeSubTab] = useState<"drives" | "lobby" | "sets">(() =>
+    rawInitialTabParam === "set_allocation" ? "lobby" : "drives"
+  );
+  const [assessmentOpsSubTab, setAssessmentOpsSubTab] = useState<"monitor" | "analysis">(() =>
+    rawInitialTabParam === "analysis" ? "analysis" : "monitor"
+  );
+  const [notepadOpsSubTab, setNotepadOpsSubTab] = useState<"monitor" | "analysis">("monitor");
+
+  const [activeTab, setActiveTabState] = useState<AdminTabKey>(() => {
+    const normalizeTab = (t: string | null): AdminTabKey => {
+      if (!t || !(ADMIN_TAB_KEYS as readonly string[]).includes(t)) return "dashboard";
+      if (
+        !isSystemAdmin &&
+        (t === "users_mgmt" || t === "settings" || t === "examiners" || t === "students" || t === "bulk")
+      ) {
+        return "dashboard";
+      }
+      if (t === "questions") return "exams";
+      if (t === "set_allocation") return "paper_code";
+      if (t === "analysis") return "monitoring";
+      return t as AdminTabKey;
+    };
+    return normalizeTab(rawInitialTabParam);
+  });
+
+  const setActiveTab = useCallback(
+    (nextTab: AdminTabKey) => {
+      let resolvedTab: AdminTabKey = nextTab;
+      if (nextTab === "questions") {
+        setExamsSubTab("questions");
+        resolvedTab = "exams";
+      } else if (nextTab === "set_allocation") {
+        setPaperCodeSubTab("lobby");
+        resolvedTab = "paper_code";
+      } else if (nextTab === "analysis") {
+        setAssessmentOpsSubTab("analysis");
+        resolvedTab = "monitoring";
+      }
+
+      setActiveTabState(resolvedTab);
+      try {
+        sessionStorage.setItem(tabStorageKey, resolvedTab);
+      } catch {}
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          updated.set("tab", resolvedTab);
+          return updated;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams, tabStorageKey]
+  );
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(tabStorageKey, activeTab);
+    } catch {}
+    if (searchParams.get("tab") !== activeTab) {
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          updated.set("tab", activeTab);
+          return updated;
+        },
+        { replace: true }
+      );
+    }
+  }, [activeTab, searchParams, setSearchParams, tabStorageKey]);
   const [searchQuery, setSearchQuery] = useState("");
 
   // 📐 Sidebar Collapse & Targeted Component Refresh States
@@ -268,6 +380,18 @@ const AdminDashboard = () => {
   // Core Admin Examiner-Wise Filtering State
   const [examinersList, setExaminersList] = useState<any[]>([]);
   const [selectedExaminerFilter, setSelectedExaminerFilter] = useState<string>("ALL");
+  const [directoryCounts, setDirectoryCounts] = useState<{ examiners: number; students: number }>({
+    examiners: 0,
+    students: 0,
+  });
+
+  const handleDirectoryCountsChange = useCallback(
+    (counts: { examiners: number; students: number }) => {
+      setDirectoryCounts(counts);
+      setModuleStats((prev) => ({ ...prev, totalStudents: counts.students }));
+    },
+    []
+  );
 
   useEffect(() => {
     if (isSystemAdmin) {
@@ -411,6 +535,48 @@ const AdminDashboard = () => {
   const [analysisSubTab, setAnalysisSubTab] = useState<"scorecard" | "matrix">("scorecard");
   const activeReviewExam = viewingExamAnalysis || monitorExam;
 
+  type MailDispatchItemStatus = "queued" | "sending" | "sent" | "failed" | "skipped";
+  interface MailDispatchItem {
+    studentName: string;
+    studentEmail: string;
+    status: MailDispatchItemStatus;
+    detail?: string;
+  }
+  const mailDispatchAbortRef = useRef(false);
+  const [mailDispatch, setMailDispatch] = useState<{
+    open: boolean;
+    running: boolean;
+    examCode: string;
+    examTitle: string;
+    total: number;
+    processed: number;
+    sentCount: number;
+    failedCount: number;
+    skippedCount: number;
+    currentEmail: string;
+    currentName: string;
+    fatalBanner: string;
+    stopped: boolean;
+    filter: "all" | "sent" | "failed" | "queued";
+    items: MailDispatchItem[];
+  }>({
+    open: false,
+    running: false,
+    examCode: "",
+    examTitle: "",
+    total: 0,
+    processed: 0,
+    sentCount: 0,
+    failedCount: 0,
+    skippedCount: 0,
+    currentEmail: "",
+    currentName: "",
+    fatalBanner: "",
+    stopped: false,
+    filter: "all",
+    items: [],
+  });
+
   // AI Proctor Config States
   const [configExamCode, setConfigExamCode] = useState("");
   const [proctorActive, setProctorActive] = useState(false);
@@ -506,10 +672,19 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleOpenAnalysis = async (exam: any) => {
+  const handleOpenAnalysis = async (exam: any, options?: { stayOnCurrentTab?: boolean }) => {
     setSelectedExamCodeForAnalysis(exam.examCode);
     setViewingExamAnalysis(exam);
-    setActiveTab("analysis");
+    setMonitorExam(exam);
+    if (!options?.stayOnCurrentTab) {
+      if (isPaperCodeType(exam?.assessmentType)) {
+        setNotepadOpsSubTab("analysis");
+        setActiveTab("notepad_monitoring");
+      } else {
+        setAssessmentOpsSubTab("analysis");
+        setActiveTab("monitoring");
+      }
+    }
     setLoadingAnalysis(true);
     setAnalysisResults([]);
     try {
@@ -538,7 +713,7 @@ const AdminDashboard = () => {
     const currentScore = Number(row.score) || 0;
 
     const { value: formValues } = await Swal.fire({
-      title: "Enter Manual Paper Marks",
+      title: "Override NotePad Code Marks",
       html: `
         <div class="text-left space-y-3 text-sm">
           <div class="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
@@ -547,7 +722,7 @@ const AdminDashboard = () => {
             ${row.assignedSet ? `<div class="text-purple-700 font-bold mt-1">Assigned Set: ${row.assignedSet}</div>` : ""}
           </div>
           <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Obtained Marks (after manual correction)</label>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Obtained Marks (after manual review)</label>
             <input id="swal-paper-score" type="number" min="0" step="0.5" value="${currentScore}" class="swal2-input" style="margin:0;width:100%" />
           </div>
           <div>
@@ -617,6 +792,140 @@ const AdminDashboard = () => {
       });
     } catch (err: any) {
       Swal.fire("Error", err?.message || "Network error saving manual marks", "error");
+    }
+  };
+
+  const handleSavePaperCodeSets = async (setsToSave: PaperCodeSet[]) => {
+    if (!managingExamQuestions?._id) return;
+    setUpdating(true);
+    try {
+      const res = await fetch(`${BASE_URL}/exam/update/${managingExamQuestions._id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ questionSets: setsToSave }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        Swal.fire("Save Failed", data.message || "Unable to update NotePad Code sets.", "error");
+        return;
+      }
+      if (data?.exam) {
+        setManagingExamQuestions(data.exam);
+        setExams((prev) => prev.map((ex) => (ex._id === data.exam._id ? data.exam : ex)));
+      }
+      Swal.fire({
+        title: "NotePad Code Sets Saved",
+        text: "All coding questions, test cases, and marks weights were saved.",
+        icon: "success",
+        timer: 1600,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Error", err?.message || "Network error saving NotePad Code sets.", "error");
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleEvaluatePaperCodeCandidate = async (examCode: string, row: any) => {
+    if (!examCode || !row?.studentEmail) return;
+    const cleanEmail = String(row.studentEmail || "").toLowerCase().trim();
+    const loadKey = `eval_${cleanEmail}`;
+    setActionLoadingMap((prev) => ({ ...prev, [loadKey]: true }));
+    try {
+      const res = await fetch(
+        `${BASE_URL}/exam/paper-code/evaluate/${encodeURIComponent(examCode)}/${encodeURIComponent(cleanEmail)}`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        Swal.fire("Compiler Evaluation Failed", data.message || "Unable to evaluate candidate.", "error");
+        return;
+      }
+      setAnalysisResults((prev) =>
+        prev.map((item) =>
+          String(item.studentEmail || "").toLowerCase().trim() === cleanEmail
+            ? {
+                ...item,
+                score: data.score,
+                positiveMarks: data.score,
+                totalMarks: data.totalMarks,
+                manuallyCorrected: true,
+                isCompilerEvaluated: true,
+                evaluatedAt: data.evaluatedAt,
+                codeSubmissions: data.codeSubmissions || [],
+              }
+            : item
+        )
+      );
+      if (
+        viewingStudentResult &&
+        String(viewingStudentResult.studentEmail || "").toLowerCase().trim() === cleanEmail
+      ) {
+        setViewingStudentResult((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                score: data.score,
+                totalMarks: data.totalMarks,
+                manuallyCorrected: true,
+                isCompilerEvaluated: true,
+                evaluatedAt: data.evaluatedAt,
+                codeSubmissions: data.codeSubmissions || [],
+              }
+            : prev
+        );
+      }
+      Swal.fire({
+        title: "Compiler Evaluation Complete",
+        text: `${row.studentName || cleanEmail}: ${data.score} / ${data.totalMarks} marks`,
+        icon: "success",
+        timer: 1800,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Error", err?.message || "Network error during compiler evaluation.", "error");
+    } finally {
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
+    }
+  };
+
+  const handleEvaluateAllPaperCode = async (examCode: string) => {
+    if (!examCode) return;
+    const confirm = await Swal.fire({
+      title: `Run Compiler Evaluation (${examCode})?`,
+      text: "This will compile every submitted student's notepad code and run all Open & Hidden test cases to assign marks.",
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonText: "Run Compiler on All",
+      confirmButtonColor: "#7c3aed",
+    });
+    if (!confirm.isConfirmed) return;
+
+    const loadKey = `eval_all_${examCode}`;
+    setActionLoadingMap((prev) => ({ ...prev, [loadKey]: true }));
+    try {
+      const res = await fetch(
+        `${BASE_URL}/exam/paper-code/evaluate-all/${encodeURIComponent(examCode)}`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        Swal.fire("Batch Evaluation Failed", data.message || "Failed to evaluate submissions.", "error");
+        return;
+      }
+      Swal.fire(
+        "Batch Evaluation Complete",
+        data.message || `Evaluated ${data.evaluatedCount} candidate(s).`,
+        data.failCount > 0 ? "warning" : "success"
+      );
+      if (viewingExamAnalysis) {
+        await handleOpenAnalysis(viewingExamAnalysis);
+      }
+    } catch (err: any) {
+      Swal.fire("Error", err?.message || "Network error during batch compiler evaluation.", "error");
+    } finally {
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
     }
   };
 
@@ -1096,7 +1405,13 @@ const AdminDashboard = () => {
     setSelectedExamCodeForQuestions(exam.examCode);
     setManagingExamQuestions(exam);
     setEditingQuestionIndex(null);
-    setActiveTab("questions");
+    if (isPaperCodeType(exam?.assessmentType)) {
+      setPaperCodeSubTab("sets");
+      setActiveTab("paper_code");
+    } else {
+      setExamsSubTab("questions");
+      setActiveTab("exams");
+    }
     const full = await ensureFullExam(exam);
     if (full) setManagingExamQuestions(full);
   };
@@ -1266,56 +1581,75 @@ const AdminDashboard = () => {
     }
   };
 
+  const isDeliverableEmail = (email?: string) => {
+    const clean = String(email || "").trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return false;
+    if (clean.endsWith(".local")) return false;
+    return true;
+  };
+
   const handleManualSendEmail = async (examCode: string, studentEmail: string) => {
-    if (!examCode || !studentEmail) return;
+    const targetCode = examCode || viewingExamAnalysis?.examCode || "";
+    const cleanEmail = String(studentEmail || "").trim().toLowerCase();
+    if (!targetCode || !cleanEmail) return;
+
+    if (!isDeliverableEmail(cleanEmail)) {
+      Swal.fire(
+        "Undeliverable Email",
+        `Cannot send scorecard to placeholder/invalid address (${cleanEmail}). Update the student's real email first.`,
+        "warning"
+      );
+      return;
+    }
+
+    const loadKey = `mail_${cleanEmail}`;
+    setActionLoadingMap((prev) => ({ ...prev, [loadKey]: true }));
 
     try {
-      Swal.fire({
-        title: "Sending Email",
-        text: "Please wait while we dispatch the scorecard...",
-        allowOutsideClick: false,
-        didOpen: () => {
-          Swal.showLoading();
-        }
-      });
-
-      const res = await fetch(`${BASE_URL}/exam/send-result-email/${examCode}`, {
+      const res = await fetch(`${BASE_URL}/exam/send-result-email/${encodeURIComponent(targetCode)}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ studentEmail })
+        body: JSON.stringify({ studentEmail: cleanEmail })
       });
-      const data = await res.json();
-      Swal.close();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         Swal.fire({
           title: "Mail Dispatched",
-          text: `Performance scorecard has been successfully sent to ${studentEmail}.`,
+          text: `Performance scorecard sent to ${cleanEmail}.`,
           icon: "success",
+          timer: 2000,
+          showConfirmButton: false,
           confirmButtonColor: "#3b82f6"
         });
         setAnalysisResults((prev) =>
           prev.map((item) =>
-            item.studentEmail.toLowerCase() === studentEmail.toLowerCase()
+            (item.studentEmail || "").toLowerCase().trim() === cleanEmail
               ? { ...item, isEmailed: true }
               : item
           )
         );
-        setViewingStudentResult((prev) => {
-          if (prev && prev.studentEmail.toLowerCase() === studentEmail.toLowerCase()) {
+        setViewingStudentResult((prev: any) => {
+          if (prev && (prev.studentEmail || "").toLowerCase().trim() === cleanEmail) {
             return { ...prev, isEmailed: true };
           }
           return prev;
         });
+        fetchExams(true);
       } else {
-        Swal.fire("Error", data.message || "Failed to dispatch email.", "error");
+        Swal.fire(
+          "Mail Dispatch Failed",
+          data.message || data.error || "Failed to dispatch email.",
+          "error"
+        );
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      Swal.close();
-      Swal.fire("Error", "Failed to dispatch email. Network error.", "error");
+      Swal.fire("Error", err?.message || "Failed to dispatch email. Network error.", "error");
+    } finally {
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
     }
   };
 
@@ -1374,57 +1708,294 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleManualSendAllEmails = async (examCode: string) => {
-    if (!examCode) return;
+  const runSequentialMailDispatch = async (
+    targetExamCode: string,
+    targetExamTitle: string,
+    recipients: Array<{ studentName?: string; studentEmail?: string }>
+  ) => {
+    if (!targetExamCode || recipients.length === 0) return;
 
-    const confirm = await Swal.fire({
-      title: "Email All Scorecards?",
-      text: `Are you sure you want to manually email the performance reports to all candidates who attempted exam ${examCode}?`,
-      icon: "question",
-      showCancelButton: true,
-      confirmButtonText: "Yes, send all",
-      cancelButtonText: "Cancel",
-      confirmButtonColor: "#10b981",
-      cancelButtonColor: "#ef4444"
+    mailDispatchAbortRef.current = false;
+    const initialItems: MailDispatchItem[] = recipients.map((r) => {
+      const email = String(r.studentEmail || "").trim().toLowerCase();
+      const isQaRow = isQaTestCandidateRow(r);
+      const deliverable = !isQaRow && isDeliverableEmail(email);
+      return {
+        studentName: r.studentName || email || "Candidate",
+        studentEmail: email,
+        status: deliverable ? "queued" : "skipped",
+        detail: isQaRow
+          ? "Skipped (Admin/Examiner QA test attempt)"
+          : deliverable
+          ? undefined
+          : "Skipped (placeholder or invalid email)",
+      };
     });
 
-    if (!confirm.isConfirmed) return;
+    const initialSkipped = initialItems.filter((it) => it.status === "skipped").length;
+
+    setMailDispatch({
+      open: true,
+      running: true,
+      examCode: targetExamCode,
+      examTitle: targetExamTitle,
+      total: initialItems.length,
+      processed: initialSkipped,
+      sentCount: 0,
+      failedCount: 0,
+      skippedCount: initialSkipped,
+      currentEmail: "",
+      currentName: "",
+      fatalBanner: "",
+      stopped: false,
+      filter: "all",
+      items: initialItems,
+    });
+
+    for (let i = 0; i < initialItems.length; i++) {
+      if (mailDispatchAbortRef.current) {
+        setMailDispatch((prev) => ({
+          ...prev,
+          running: false,
+          stopped: true,
+          currentEmail: "",
+          currentName: "",
+        }));
+        return;
+      }
+
+      const target = initialItems[i];
+      if (target.status === "skipped") continue;
+
+      setMailDispatch((prev) => ({
+        ...prev,
+        currentEmail: target.studentEmail,
+        currentName: target.studentName,
+        items: prev.items.map((item, idx) =>
+          idx === i ? { ...item, status: "sending", detail: "Connecting to mail server..." } : item
+        ),
+      }));
+
+      let rowStatus: MailDispatchItemStatus = "failed";
+      let rowDetail = "Failed to dispatch email.";
+
+      try {
+        const res = await fetch(
+          `${BASE_URL}/exam/send-result-email/${encodeURIComponent(targetExamCode)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ studentEmail: target.studentEmail }),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok) {
+          rowStatus = "sent";
+          rowDetail = "Delivered";
+          setAnalysisResults((prev) =>
+            prev.map((row) =>
+              (row.studentEmail || "").trim().toLowerCase() === target.studentEmail
+                ? { ...row, isEmailed: true }
+                : row
+            )
+          );
+          setExams((prev) =>
+            prev.map((ex) => {
+              if (String(ex.examCode || "").toUpperCase() !== targetExamCode.toUpperCase()) return ex;
+              const totalRes = ex.mailStats?.totalResults || recipients.length;
+              const nextEmailed = Math.min(totalRes, (ex.mailStats?.emailedCount || 0) + 1);
+              return {
+                ...ex,
+                mailStats: {
+                  totalResults: totalRes,
+                  emailedCount: nextEmailed,
+                  pendingCount: Math.max(0, totalRes - nextEmailed),
+                  lastEmailedAt: new Date().toISOString(),
+                },
+              };
+            })
+          );
+        } else {
+          rowStatus = "failed";
+          rowDetail = data.message || data.error || `HTTP ${res.status}`;
+        }
+      } catch (err: any) {
+        rowStatus = "failed";
+        rowDetail = err?.message || "Network error during dispatch";
+      }
+
+      const isProviderAuthIssue =
+        rowStatus === "failed" &&
+        /Unauthorized IP|525|API Key is not enabled|credentials|Invalid login/i.test(rowDetail);
+
+      setMailDispatch((prev) => ({
+        ...prev,
+        processed: prev.processed + 1,
+        sentCount: prev.sentCount + (rowStatus === "sent" ? 1 : 0),
+        failedCount: prev.failedCount + (rowStatus === "failed" ? 1 : 0),
+        fatalBanner: isProviderAuthIssue && !prev.fatalBanner ? rowDetail : prev.fatalBanner,
+        items: prev.items.map((item, idx) =>
+          idx === i ? { ...item, status: rowStatus, detail: rowDetail } : item
+        ),
+      }));
+    }
+
+    setMailDispatch((prev) => ({
+      ...prev,
+      running: false,
+      currentEmail: "",
+      currentName: "",
+    }));
+    fetchExams(true);
+  };
+
+  const handleViewSentMailData = async (exam: any) => {
+    const targetCode = exam?.examCode;
+    if (!targetCode) return;
+
+    const loadKey = `fetchMail_${targetCode}`;
+    setActionLoadingMap((prev) => ({ ...prev, [loadKey]: true }));
 
     try {
-      Swal.fire({
-        title: "Sending Mass Emails",
-        text: "Please wait while we email scorecards to all candidates...",
-        allowOutsideClick: false,
-        didOpen: () => {
-          Swal.showLoading();
-        }
-      });
-
-      const res = await fetch(`${BASE_URL}/exam/send-all-results/${examCode}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        }
-      });
-      const data = await res.json();
-      Swal.close();
-
-      if (res.ok) {
-        Swal.fire({
-          title: "Mass Mailing Finished",
-          text: data.message || `Scorecards have been successfully emailed.`,
-          icon: "success",
-          confirmButtonColor: "#3b82f6"
-        });
-        setAnalysisResults((prev) => prev.map((item) => ({ ...item, isEmailed: true })));
-      } else {
-        Swal.fire("Error", data.message || "Failed to dispatch mass emails.", "error");
+      const res = await fetch(`${BASE_URL}/exam/results/${encodeURIComponent(targetCode)}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || errData.error || `Failed to load results (${res.status})`);
       }
-    } catch (err) {
-      console.error(err);
-      Swal.close();
-      Swal.fire("Error", "Failed to execute mass mailing. Network error.", "error");
+      const rawResults = await res.json();
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
+
+      const submittedResults = Array.isArray(rawResults)
+        ? rawResults.filter((r: any) => !isQaTestCandidateRow(r, [exam?.createdBy]))
+        : [];
+
+      if (submittedResults.length === 0) {
+        Swal.fire(
+          "No Submissions Yet",
+          Array.isArray(rawResults) && rawResults.length > 0
+            ? `Only Admin/Examiner QA test records were found for exam ${targetCode}.`
+            : `No submitted results found for exam ${targetCode}.`,
+          "info"
+        );
+        return;
+      }
+
+      const items: MailDispatchItem[] = submittedResults.map((r: any) => {
+        const email = String(r.studentEmail || "").trim().toLowerCase();
+        const deliverable = isDeliverableEmail(email);
+        let status: MailDispatchItemStatus = "queued";
+        let detail = "Not sent yet";
+        if (r.isEmailed) {
+          status = "sent";
+          detail = r.emailedAt
+            ? `Sent on ${new Date(r.emailedAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}`
+            : "Delivered";
+        } else if (!deliverable) {
+          status = "skipped";
+          detail = "Placeholder or invalid email";
+        }
+        return {
+          studentName: r.studentName || email || "Candidate",
+          studentEmail: email,
+          status,
+          detail,
+        };
+      });
+
+      const sentCount = items.filter((it) => it.status === "sent").length;
+      const skippedCount = items.filter((it) => it.status === "skipped").length;
+
+      setMailDispatch({
+        open: true,
+        running: false,
+        examCode: targetCode,
+        examTitle: exam.title || targetCode,
+        total: items.length,
+        processed: sentCount + skippedCount,
+        sentCount,
+        failedCount: 0,
+        skippedCount,
+        currentEmail: "",
+        currentName: "",
+        fatalBanner: "",
+        stopped: false,
+        filter: "all",
+        items,
+      });
+    } catch (err: any) {
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
+      Swal.fire("Error", err?.message || "Failed to load sent mail records.", "error");
     }
+  };
+
+  const handleStopMailDispatch = () => {
+    mailDispatchAbortRef.current = true;
+  };
+
+  const handleRetryFailedMailDispatch = () => {
+    const retryTargets = mailDispatch.items
+      .filter((it) => it.status === "failed" || it.status === "queued")
+      .map((it) => ({ studentName: it.studentName, studentEmail: it.studentEmail }));
+    if (retryTargets.length === 0) return;
+    runSequentialMailDispatch(mailDispatch.examCode, mailDispatch.examTitle, retryTargets);
+  };
+
+  const handleManualSendAllEmails = async (examCode: string) => {
+    const targetCode = examCode || viewingExamAnalysis?.examCode || "";
+    const eligibleResults = analysisResults.filter(
+      (r) => !isQaTestCandidateRow(r, [viewingExamAnalysis?.createdBy])
+    );
+    if (!targetCode || eligibleResults.length === 0) {
+      if (analysisResults.length > 0) {
+        Swal.fire(
+          "No Student Submissions",
+          "Only Admin/Examiner QA test attempts were found for this exam.",
+          "info"
+        );
+      }
+      return;
+    }
+
+    const pendingTargets = eligibleResults.filter((r) => !r.isEmailed);
+    const alreadySentCount = eligibleResults.length - pendingTargets.length;
+
+    let selectedQueue = eligibleResults;
+    if (alreadySentCount > 0 && pendingTargets.length > 0) {
+      const choice = await Swal.fire({
+        title: "Email Scorecards One by One",
+        html: `<b>${pendingTargets.length}</b> pending and <b>${alreadySentCount}</b> already sent out of <b>${eligibleResults.length}</b> candidates.`,
+        icon: "question",
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: `Send Pending Only (${pendingTargets.length})`,
+        denyButtonText: `Resend All (${eligibleResults.length})`,
+        cancelButtonText: "Cancel",
+        confirmButtonColor: "#4f46e5",
+        denyButtonColor: "#0f766e",
+        cancelButtonColor: "#64748b",
+      });
+      if (choice.isDismissed) return;
+      selectedQueue = choice.isDenied ? eligibleResults : pendingTargets;
+    } else {
+      const confirm = await Swal.fire({
+        title: "Email All Scorecards?",
+        text: `Send scorecards one by one to ${eligibleResults.length} candidates in exam ${targetCode}?`,
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: `Start Dispatch (${eligibleResults.length})`,
+        cancelButtonText: "Cancel",
+        confirmButtonColor: "#4f46e5",
+        cancelButtonColor: "#ef4444",
+      });
+      if (!confirm.isConfirmed) return;
+    }
+
+    await runSequentialMailDispatch(
+      targetCode,
+      viewingExamAnalysis?.title || targetCode,
+      selectedQueue
+    );
   };
 
   const handleToggleResultRelease = async (exam: any) => {
@@ -1446,22 +2017,81 @@ const AdminDashboard = () => {
   };
 
   const handleManualSendScores = async (exam: any) => {
+    const targetCode = exam?.examCode;
+    if (!targetCode) return;
+
+    const loadKey = `fetchMail_${targetCode}`;
+    setActionLoadingMap((prev) => ({ ...prev, [loadKey]: true }));
+
     try {
-      const confirm = await Swal.fire({
-        title: `Dispatch Scores for ${exam.title}?`,
-        text: `This will manually email scorecards to all candidates who submitted answers for exam ${exam.examCode}.`,
-        icon: "question",
-        showCancelButton: true,
-        confirmButtonText: "Yes, Send Scorecards",
-        confirmButtonColor: "#2563eb"
-      });
+      const res = await fetch(`${BASE_URL}/exam/results/${encodeURIComponent(targetCode)}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || errData.error || `Failed to load results (${res.status})`);
+      }
+      const rawResults = await res.json();
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
 
-      if (!confirm.isConfirmed) return;
+      const submittedResults = Array.isArray(rawResults)
+        ? rawResults.filter((r: any) => !isQaTestCandidateRow(r, [exam?.createdBy]))
+        : [];
 
-      const res = await axiosInstance.post(`/exam/${exam.examCode}/send-scores`);
-      Swal.fire("Dispatched", res.data.message || "Scorecards emailed successfully.", "success");
+      if (submittedResults.length === 0) {
+        Swal.fire(
+          "No Submissions Yet",
+          Array.isArray(rawResults) && rawResults.length > 0
+            ? `Only Admin/Examiner QA test attempts were found for exam ${targetCode}.`
+            : `No submitted candidate results were found for exam ${targetCode}.`,
+          "info"
+        );
+        return;
+      }
+
+      const pendingTargets = submittedResults.filter((r: any) => !r.isEmailed);
+      const alreadySentCount = submittedResults.length - pendingTargets.length;
+
+      let selectedQueue = submittedResults;
+      if (alreadySentCount > 0 && pendingTargets.length > 0) {
+        const choice = await Swal.fire({
+          title: `Dispatch Scores for ${exam.title}?`,
+          html: `<b>${pendingTargets.length}</b> pending and <b>${alreadySentCount}</b> already sent out of <b>${submittedResults.length}</b> candidates (${targetCode}).`,
+          icon: "question",
+          showCancelButton: true,
+          showDenyButton: true,
+          confirmButtonText: `Send Pending Only (${pendingTargets.length})`,
+          denyButtonText: `Resend All (${submittedResults.length})`,
+          cancelButtonText: "Cancel",
+          confirmButtonColor: "#4f46e5",
+          denyButtonColor: "#0f766e",
+          cancelButtonColor: "#64748b",
+        });
+        if (choice.isDismissed) return;
+        selectedQueue = choice.isDenied ? submittedResults : pendingTargets;
+      } else {
+        const confirm = await Swal.fire({
+          title: `Dispatch Scores for ${exam.title}?`,
+          text: `Send scorecards one by one to ${submittedResults.length} candidates in exam ${targetCode}?`,
+          icon: "question",
+          showCancelButton: true,
+          confirmButtonText: `Start Dispatch (${submittedResults.length})`,
+          cancelButtonText: "Cancel",
+          confirmButtonColor: "#2563eb",
+        });
+        if (!confirm.isConfirmed) return;
+      }
+
+      await runSequentialMailDispatch(
+        targetCode,
+        exam.title || targetCode,
+        selectedQueue
+      );
     } catch (err: any) {
-      Swal.fire("Dispatch Error", err?.response?.data?.message || "Failed to dispatch score emails", "error");
+      setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
+      Swal.fire(
+        "Dispatch Error",
+        err?.message || "Failed to load candidates for email dispatch.",
+        "error"
+      );
     }
   };
 
@@ -1607,6 +2237,30 @@ const AdminDashboard = () => {
   };
 
   useEffect(() => {
+    if (activeTab === "monitoring") {
+      if (monitorExam && isPaperCodeType(monitorExam.assessmentType)) {
+        setMonitorExam(null);
+        setResults([]);
+      }
+      if (viewingExamAnalysis && isPaperCodeType(viewingExamAnalysis.assessmentType)) {
+        setViewingExamAnalysis(null);
+        setSelectedExamCodeForAnalysis("");
+        setAnalysisResults([]);
+      }
+    } else if (activeTab === "notepad_monitoring") {
+      if (monitorExam && !isPaperCodeType(monitorExam.assessmentType)) {
+        setMonitorExam(null);
+        setResults([]);
+      }
+      if (viewingExamAnalysis && !isPaperCodeType(viewingExamAnalysis.assessmentType)) {
+        setViewingExamAnalysis(null);
+        setSelectedExamCodeForAnalysis("");
+        setAnalysisResults([]);
+      }
+    }
+  }, [activeTab, monitorExam, viewingExamAnalysis]);
+
+  useEffect(() => {
     if (!monitorExam) return;
     fetchUpdates();
     const intervalId = setInterval(fetchUpdates, 6000);
@@ -1718,20 +2372,20 @@ const AdminDashboard = () => {
     if (!monitorExam?.examCode) return;
     const activeCount = results.filter((r) => !(r.codingPhase === "completed" || !!r.submittedAt || (r._id && !r._id.toString().startsWith("active-")))).length;
     if (activeCount === 0) {
-      Swal.fire("Nothing to Close", "All active question paper sessions are already closed.", "info");
+      Swal.fire("Nothing to Close", "All active NotePad Code sessions are already closed.", "info");
       return;
     }
     const confirm = await Swal.fire({
-      title: `Close All Active Papers (${activeCount})?`,
-      text: `Close the shared question paper session for all active students on [${monitorExam.examCode}]?`,
+      title: `Close All Active Sessions (${activeCount})?`,
+      text: `Close the active NotePad Code session for all active students on [${monitorExam.examCode}]?`,
       icon: "warning",
       showCancelButton: true,
       confirmButtonColor: "#e11d48",
-      confirmButtonText: "Yes, Close All Papers",
+      confirmButtonText: "Yes, Close All Sessions",
     });
     if (!confirm.isConfirmed) return;
 
-    setActionState("closeAllPapers", true, "Closing active question paper sessions...");
+    setActionState("closeAllPapers", true, "Closing active NotePad Code sessions...");
     try {
       const res = await fetch(`${BASE_URL}/exam/coding/close-all/${monitorExam.examCode}`, {
         method: "POST",
@@ -1740,7 +2394,7 @@ const AdminDashboard = () => {
       if (res.ok) {
         await fetchUpdates();
         Swal.fire({
-          title: "Question Papers Closed",
+          title: "NotePad Code Sessions Closed",
           text: data.message || `Closed ${data.closedCount || activeCount} active session(s).`,
           icon: "success",
           confirmButtonColor: "#10b981",
@@ -1748,7 +2402,7 @@ const AdminDashboard = () => {
       }
     } catch (err) {
       console.error("Close all papers error:", err);
-      Swal.fire("Error", "Failed to close active question papers.", "error");
+      Swal.fire("Error", "Failed to close active NotePad Code sessions.", "error");
     } finally {
       setActionState("closeAllPapers", false);
     }
@@ -1757,16 +2411,16 @@ const AdminDashboard = () => {
   const handleCompleteCodingExam = async (examCode: string, email: string) => {
     if (!examCode || !email) return;
     const confirm = await Swal.fire({
-      title: "Close Active Paper Session?",
-      text: `Close the shared question paper session for ${email}?`,
+      title: "Close Active NotePad Code Session?",
+      text: `Close the active NotePad Code session for ${email}?`,
       icon: "question",
       showCancelButton: true,
       confirmButtonColor: "#4f46e5",
-      confirmButtonText: "Yes, Close Paper"
+      confirmButtonText: "Yes, Close Session"
     });
     if (confirm.isConfirmed) {
       const key = `completeExam_${email}`;
-      setActionState(key, true, `Closing paper session for ${email}...`);
+      setActionState(key, true, `Closing NotePad Code session for ${email}...`);
 
       try {
         setResults((prev) =>
@@ -1783,8 +2437,8 @@ const AdminDashboard = () => {
         if (res.ok) {
           await fetchUpdates();
           Swal.fire({
-            title: "Paper Session Closed",
-            text: `Question paper session closed for ${email}.`,
+            title: "NotePad Code Session Closed",
+            text: `NotePad Code session closed for ${email}.`,
             icon: "success",
             confirmButtonColor: "#10b981"
           });
@@ -1823,6 +2477,9 @@ const AdminDashboard = () => {
     localStorage.removeItem("coreAdmin");
     localStorage.removeItem("token");
     localStorage.removeItem("jwt");
+    try {
+      sessionStorage.removeItem(tabStorageKey);
+    } catch {}
     if (logout) {
       logout();
     }
@@ -2128,11 +2785,6 @@ const AdminDashboard = () => {
     }
   };
 
-  const isPaperCodeType = useCallback(
-    (type?: string) => type === "paper_code" || type === "coding_hybrid",
-    []
-  );
-
   // Memoized examinations filtering with Examiner-Wise filter
   const filteredExams = useMemo(() => {
     return exams.filter((exam) => {
@@ -2183,6 +2835,836 @@ const AdminDashboard = () => {
     return standardExamsList.reduce((sum, exam) => sum + (Array.isArray(exam.questions) ? calculateTotalMarks(exam.questions) : (exam.totalMarks || 0)), 0);
   }, [standardExamsList]);
 
+  const renderQuestionBankPanel = (scope: "standard" | "notepad") => {
+    const isNotepadScope = scope === "notepad";
+    const pool = isNotepadScope ? paperCodeExamsList : standardExamsList;
+    const activeManagedExam =
+      managingExamQuestions && (isNotepadScope === isPaperCodeType(managingExamQuestions.assessmentType))
+        ? managingExamQuestions
+        : null;
+    const activeSelectedCode = activeManagedExam?.examCode || (
+      pool.some((ex) => ex.examCode === selectedExamCodeForQuestions) ? selectedExamCodeForQuestions : ""
+    );
+
+    return (
+      <div className="space-y-4">
+        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm text-left">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div>
+              <label className="text-xs font-bold text-slate-500 block mb-1.5">
+                {isNotepadScope ? "Choose NotePad Code Drive" : "Choose Assessment Exam"}
+              </label>
+              <select
+                value={activeSelectedCode}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  setSelectedExamCodeForQuestions(code);
+                  const selected = pool.find((ex) => ex.examCode === code);
+                  if (selected) {
+                    setManagingExamQuestions(selected);
+                    setEditingQuestionIndex(null);
+                    ensureFullExam(selected).then((full) => {
+                      if (full) setManagingExamQuestions(full);
+                    });
+                  } else {
+                    setManagingExamQuestions(null);
+                  }
+                }}
+                className={`w-full min-w-[280px] max-w-md h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 focus:outline-none focus:ring-2 ${isNotepadScope ? "focus:ring-purple-500" : "focus:ring-blue-500"}`}
+              >
+                <option value="">
+                  {isNotepadScope ? "-- Select a NotePad Code Drive --" : "-- Select an Assessment Exam --"}
+                </option>
+                {pool.map((ex) => (
+                  <option key={ex._id} value={ex.examCode}>
+                    {ex.title} ({ex.examCode})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={refreshingTab === "questions"}
+              onClick={() => handleRefreshComponent("questions")}
+              className="h-10 text-xs font-bold border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center gap-1.5 shadow-sm self-start sm:self-end"
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${isNotepadScope ? "text-purple-600" : "text-blue-600"} ${refreshingTab === "questions" ? "animate-spin" : ""}`} /> Refresh Question Banks
+            </Button>
+          </div>
+        </div>
+
+        {activeManagedExam ? (
+          <div className="p-6 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
+            <div className="border-b border-slate-100 pb-3 mb-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-left">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-black text-slate-900">
+                    Question Bank: {activeManagedExam.title} ({activeManagedExam.examCode})
+                  </h2>
+                  {isPaperCodeType(activeManagedExam.assessmentType) ? (
+                    <span className="bg-purple-100 text-purple-800 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-purple-200 uppercase">
+                      NotePad Code (Multi-Set)
+                    </span>
+                  ) : (
+                    <span className="bg-blue-100 text-blue-800 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-blue-200 uppercase">
+                      Standard MCQ Assessment
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
+                  {isPaperCodeType(activeManagedExam.assessmentType)
+                    ? "Configure Set A / B / C / D coding problems and hidden compiler evaluation test cases."
+                    : "Manage individual questions, types, options, correct answers, and marks scoring."}
+                </p>
+              </div>
+
+              {!isPaperCodeType(activeManagedExam.assessmentType) && editingQuestionIndex === null && (
+                <Button
+                  onClick={handleStartAddQuestion}
+                  className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs h-9 px-3 rounded-lg flex items-center gap-1 self-start md:self-center shrink-0"
+                >
+                  <Plus className="h-4 w-4" /> Add Question
+                </Button>
+              )}
+
+              {isPaperCodeType(activeManagedExam.assessmentType) && (
+                <div className="flex flex-wrap items-center gap-2 self-start md:self-center shrink-0">
+                  <Button
+                    onClick={() => handleSavePaperCodeSets(activeManagedExam.questionSets || [])}
+                    disabled={updating}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-9 px-3.5 rounded-xl flex items-center gap-1.5 shadow"
+                  >
+                    {updating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                    Save Set Questions
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => handleOpenEdit(activeManagedExam)}
+                    className="border-purple-200 text-purple-700 hover:bg-purple-50 font-bold text-xs h-9 px-3 rounded-xl flex items-center gap-1.5"
+                  >
+                    <Edit2 className="h-3.5 w-3.5" /> Edit Timing / Title
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {isPaperCodeType(activeManagedExam.assessmentType) ? (
+              <div className="space-y-4 text-left">
+                <PaperCodeSetsBuilder
+                  questionSets={activeManagedExam.questionSets || []}
+                  onChange={(nextSets) =>
+                    setManagingExamQuestions((prev: any) =>
+                      prev ? { ...prev, questionSets: nextSets } : prev
+                    )
+                  }
+                  accentColor="purple"
+                  heading="Set-Wise NotePad Code Questions & Compiler Test Cases"
+                  subheading="Edit Set A / B / C / D coding problems and hidden evaluation cases. Click 'Save Set Questions' to publish updates."
+                />
+              </div>
+            ) : editingQuestionIndex !== null ? (
+              <div className="space-y-4 pt-2 text-left text-xs font-bold text-slate-700">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-bold text-slate-500">Question Type</Label>
+                    <select
+                      value={qEditorType}
+                      onChange={(e) => setQEditorType(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 focus:outline-none"
+                    >
+                      <option value="MCQ">MCQ (Single Correct)</option>
+                      <option value="MSQ">MSQ (Multiple Selection)</option>
+                      <option value="FIB">Fill in the Blanks</option>
+                      <option value="NUM">Numerical Answer</option>
+                      <option value="DES">Descriptive / Essay</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-bold text-slate-500">Section Name</Label>
+                    <Input value={qEditorSection} onChange={(e) => setQEditorSection(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-bold text-slate-500">Question Text</Label>
+                  <textarea value={qEditorQuestion} onChange={(e) => setQEditorQuestion(e.target.value)} className="w-full min-h-[60px] p-2 text-sm border border-slate-200 rounded-xl bg-slate-50 font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500" />
+                </div>
+                {["MCQ", "MSQ"].includes(qEditorType) && (
+                  <div className="p-3 bg-slate-50 border rounded-xl grid grid-cols-2 gap-2">
+                    <div>
+                      <Label className="text-[10px] text-slate-400">Option A</Label>
+                      <Input value={qEditorOptA} onChange={(e) => setQEditorOptA(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
+                    </div>
+                    <div>
+                      <Label className="text-[10px] text-slate-400">Option B</Label>
+                      <Input value={qEditorOptB} onChange={(e) => setQEditorOptB(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
+                    </div>
+                    <div>
+                      <Label className="text-[10px] text-slate-400">Option C</Label>
+                      <Input value={qEditorOptC} onChange={(e) => setQEditorOptC(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
+                    </div>
+                    <div>
+                      <Label className="text-[10px] text-slate-400">Option D</Label>
+                      <Input value={qEditorOptD} onChange={(e) => setQEditorOptD(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
+                    </div>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2">
+                    <Label className="text-xs font-bold text-slate-500">Correct Answer</Label>
+                    <Input value={qEditorCorrectAnswer} onChange={(e) => setQEditorCorrectAnswer(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10 font-bold text-slate-800" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <Label className="text-xs font-bold text-slate-500">Marks</Label>
+                      <Input type="number" value={qEditorMarks} onChange={(e) => setQEditorMarks(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
+                    </div>
+                    <div>
+                      <Label className="text-xs font-bold text-slate-500">Neg Marks</Label>
+                      <Input type="number" step="0.01" value={qEditorNegMarks} onChange={(e) => setQEditorNegMarks(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <Label className="text-xs font-bold text-slate-500">Code Snippet (Optional)</Label>
+                    <textarea value={qEditorCodeSnippet} onChange={(e) => setQEditorCodeSnippet(e.target.value)} className="w-full min-h-[40px] p-2 text-xs font-mono border rounded-xl bg-slate-900 text-green-400" />
+                  </div>
+                  <div>
+                    <Label className="text-xs font-bold text-slate-500">Image URL (Optional)</Label>
+                    <Input value={qEditorImageUrl} onChange={(e) => setQEditorImageUrl(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
+                  </div>
+                </div>
+                <div className="flex gap-2 justify-end pt-2">
+                  <Button variant="outline" onClick={() => setEditingQuestionIndex(null)} className="h-10 text-xs font-bold px-4 border rounded-xl">Cancel</Button>
+                  <Button onClick={handleSaveQuestion} disabled={updating} className="bg-blue-600 text-white font-bold h-10 text-xs px-6 rounded-xl">Save</Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4 pt-2 text-left">
+                {(!activeManagedExam.questions || activeManagedExam.questions.length === 0) ? (
+                  <div className="text-center py-12 text-slate-400 text-sm">No questions in this exam.</div>
+                ) : (
+                  <div className="space-y-3">
+                    {activeManagedExam.questions.map((q: any, idx: number) => {
+                      const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
+                      return (
+                        <div key={q._id || idx} className="p-4 border rounded-xl bg-slate-50/20 hover:border-slate-300 transition-colors relative">
+                          <div className="flex items-center gap-2 mb-2">
+                            <span className="text-[10px] bg-slate-200 text-slate-700 font-bold px-2 py-0.5 rounded">Q{idx + 1}</span>
+                            <span className="text-[10px] bg-blue-150 text-blue-800 font-extrabold px-2 py-0.5 rounded uppercase">Section: {q.section || "General"}</span>
+                            <span className="text-[10px] bg-emerald-100 text-emerald-800 font-extrabold px-2 py-0.5 rounded uppercase">{qType}</span>
+                            {q.isGraceAwarded && (
+                              <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-250 font-extrabold px-2 py-0.5 rounded animate-pulse">
+                                Grace Awarded
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400 font-bold ml-auto">Marks: {q.marks || 1}</span>
+                          </div>
+                          <div className="text-slate-800 font-bold text-xs mb-3 pr-24">{q.question}</div>
+                          {["MCQ", "MSQ"].includes(qType) && q.options && (
+                            <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-500 mb-3 bg-white p-2 rounded border">
+                              <div><strong>A.</strong> {q.options.A}</div>
+                              <div><strong>B.</strong> {q.options.B}</div>
+                              <div><strong>C.</strong> {q.options.C}</div>
+                              <div><strong>D.</strong> {q.options.D}</div>
+                            </div>
+                          )}
+                          <div className="text-[11px] font-bold text-slate-500">Correct Answer: <span className="text-blue-600 font-black">{q.correctAnswer}</span></div>
+                          <div className="absolute right-4 bottom-4 inline-flex gap-1">
+                            {q.isGraceAwarded ? (
+                              <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100" onClick={() => handleToggleGraceMarks(idx, q, false)}>
+                                Revoke Grace
+                              </Button>
+                            ) : (
+                              <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-slate-500 hover:bg-slate-50" onClick={() => handleToggleGraceMarks(idx, q, true)}>
+                                Award Grace
+                              </Button>
+                            )}
+                            <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-amber-600" onClick={() => handleStartEditQuestion(idx, q)}>Edit</Button>
+                            <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-red-650" onClick={() => handleDeleteQuestion(idx)}>Delete</Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="text-center py-20 text-slate-400 bg-white border border-slate-200 rounded-2xl shadow-sm text-xs font-semibold">
+            {isNotepadScope
+              ? "Please select a NotePad Code drive from the dropdown above to edit Set A–D questions & test cases."
+              : "Please select an assessment exam from the dropdown above to manage its question pool."}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderExamAnalysisPanel = (isNotepadMode: boolean) => {
+    const activeAnalysis =
+      viewingExamAnalysis && (isNotepadMode === isPaperCodeType(viewingExamAnalysis.assessmentType))
+        ? viewingExamAnalysis
+        : null;
+    const targetCode = activeAnalysis?.examCode || "";
+
+    if (!activeAnalysis) {
+      return (
+        <div className="text-center py-16 text-slate-400 bg-white border border-slate-200 rounded-3xl shadow-sm text-xs font-semibold">
+          {isNotepadMode
+            ? "Select a NotePad Code drive above to run backend compiler evaluations and review candidate marks."
+            : "Select an assessment drive above to generate candidate scorecards, batch matrix, and question-wise analytics."}
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-5">
+        {/* Action Toolbar */}
+        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-3">
+          <div className="text-left">
+            <h3 className="text-sm font-bold text-slate-900">
+              {isNotepadMode ? "NotePad Code Compiler Evaluation & Reports" : "Performance Scorecards & Question Breakdown"}
+            </h3>
+            <p className="text-[11px] text-slate-400 font-medium">
+              {activeAnalysis.title} ({targetCode})
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={refreshingTab === "analysis"}
+              onClick={() => handleRefreshComponent("analysis", async () => {
+                await fetchExams(true);
+                await handleOpenAnalysis(activeAnalysis, { stayOnCurrentTab: true });
+              })}
+              className="h-9 text-xs font-bold border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center gap-1.5 shadow-sm"
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${isNotepadMode ? "text-purple-600" : "text-blue-600"} ${refreshingTab === "analysis" ? "animate-spin" : ""}`} /> Refresh Analysis
+            </Button>
+
+            {analysisResults.length > 0 && (
+              <>
+                {isNotepadMode && (
+                  <Button
+                    disabled={Boolean(actionLoadingMap[`eval_all_${targetCode}`])}
+                    onClick={() => handleEvaluateAllPaperCode(targetCode)}
+                    className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs h-9 px-3.5 rounded-xl flex items-center gap-1.5 shadow"
+                  >
+                    {actionLoadingMap[`eval_all_${targetCode}`] ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Evaluating with Compiler...
+                      </>
+                    ) : (
+                      <>
+                        <Cpu className="h-3.5 w-3.5" /> Evaluate All with Compiler
+                      </>
+                    )}
+                  </Button>
+                )}
+                <Button
+                  onClick={handleExportToExcel}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-9 px-3.5 rounded-xl flex items-center gap-1.5 shadow"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export Performance Report
+                </Button>
+                {(() => {
+                  const eligibleAnalysis = analysisResults.filter(
+                    (r: any) => !isQaTestCandidateRow(r, [activeAnalysis?.createdBy])
+                  );
+                  const emailedEligibleCount = eligibleAnalysis.filter((r: any) => r.isEmailed).length;
+                  if (eligibleAnalysis.length === 0) return null;
+                  return (
+                    <>
+                      {emailedEligibleCount > 0 && (
+                        <Badge className="h-9 px-3 bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-extrabold rounded-xl flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Mails Sent: {emailedEligibleCount}/{eligibleAnalysis.length}
+                        </Badge>
+                      )}
+                      <Button
+                        onClick={() => handleManualSendAllEmails(targetCode)}
+                        className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-9 px-3.5 rounded-xl flex items-center gap-1.5 shadow"
+                      >
+                        {emailedEligibleCount > 0 ? (
+                          <>
+                            <RotateCcw className="h-3.5 w-3.5" /> Resend Mail
+                          </>
+                        ) : (
+                          <>
+                            <Mail className="h-3.5 w-3.5" /> Email All Scorecards
+                          </>
+                        )}
+                      </Button>
+                    </>
+                  );
+                })()}
+              </>
+            )}
+          </div>
+        </div>
+
+        {loadingAnalysis ? (
+          <AnalysisSkeleton />
+        ) : !analysisResults.length ? (
+          <div className="text-center py-20 text-slate-400 bg-white border rounded-2xl shadow-sm text-xs">
+            <AlertTriangle className="mx-auto h-8 w-8 text-amber-500 mb-2" />
+            <p className="font-semibold">No participants have submitted responses for this drive yet.</p>
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* OVERVIEW SCORECARDS */}
+            {isNotepadMode ? (
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+                  <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
+                  <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
+                </div>
+                <div className="p-4 bg-white border border-purple-200 rounded-2xl shadow-sm border-l-4 border-l-purple-500">
+                  <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Compiler Evaluation Progress</div>
+                  <div className="text-2xl font-black text-purple-800 mt-1">
+                    {analysisResults.filter((r) => Boolean(r.isCompilerEvaluated || r.manuallyCorrected)).length} / {analysisResults.length}
+                  </div>
+                </div>
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
+                  <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score (Graded)</div>
+                  <div className="text-2xl font-black text-indigo-600 mt-1">
+                    {analysisStats?.totalMarks ? `${analysisStats.avgScore} / ${analysisStats.totalMarks}` : "Pending"}
+                  </div>
+                </div>
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
+                  <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score (Graded)</div>
+                  <div className="text-2xl font-black text-emerald-600 mt-1">
+                    {analysisStats?.totalMarks ? `${analysisStats.highestScore} / ${analysisStats.totalMarks}` : "Pending"}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
+                  <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
+                  <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
+                </div>
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
+                  <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score</div>
+                  <div className="text-2xl font-black text-indigo-600 mt-1">{analysisStats?.avgScore} / {analysisStats?.totalMarks}</div>
+                </div>
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
+                  <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score</div>
+                  <div className="text-2xl font-black text-emerald-600 mt-1">{analysisStats?.highestScore} / {analysisStats?.totalMarks}</div>
+                </div>
+                <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-amber-500">
+                  <div className="text-[10px] uppercase font-bold text-amber-400 font-extrabold">Pass Rate (&ge;50%)</div>
+                  <div className="text-2xl font-black text-amber-600 mt-1">
+                    {((analysisResults.filter(r => (r.score || 0) >= (analysisStats?.totalMarks || 0) * 0.5).length / analysisResults.length) * 100).toFixed(0)}%
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TABULAR MARKS REPORT & BATCH MATRIX */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 text-left">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    onClick={() => setAnalysisSubTab("scorecard")}
+                    type="button"
+                    className={`px-3 py-1.5 text-[10px] font-extrabold uppercase rounded-lg transition-all ${
+                      analysisSubTab === "scorecard"
+                        ? "bg-white text-blue-600 shadow-sm"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    Scorecard Report
+                  </button>
+                  {!isNotepadMode && (
+                    <button
+                      onClick={() => setAnalysisSubTab("matrix")}
+                      type="button"
+                      className={`px-3 py-1.5 text-[10px] font-extrabold uppercase rounded-lg transition-all ${
+                        analysisSubTab === "matrix"
+                          ? "bg-white text-blue-600 shadow-sm"
+                          : "text-slate-500 hover:text-slate-800"
+                      }`}
+                    >
+                      Batch Response Matrix
+                    </button>
+                  )}
+                </div>
+
+                {(analysisSubTab === "scorecard" || isNotepadMode) && (
+                  <div className="flex items-center gap-2">
+                    <div className="relative w-64">
+                      <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <Input
+                        placeholder="Search student by name or email..."
+                        value={scorecardSearchQuery}
+                        onChange={(e) => setScorecardSearchQuery(e.target.value)}
+                        className="pl-8 h-9 text-xs rounded-xl border-slate-200 bg-slate-50/50 focus-visible:ring-blue-500 w-full"
+                      />
+                    </div>
+                    <select
+                      value={scorecardStatusFilter}
+                      onChange={(e) => setScorecardStatusFilter(e.target.value)}
+                      className="h-9 text-xs rounded-xl border border-slate-200 bg-white px-2.5 font-semibold text-slate-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      <option value="all">All Candidates</option>
+                      <option value="completed">Completed (Normal)</option>
+                      <option value="terminated">Terminated</option>
+                      <option value="suspicious">Suspicious Proctors</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {analysisSubTab === "scorecard" || isNotepadMode ? (
+                <div className="overflow-x-auto border border-slate-100 rounded-xl max-h-[360px] overflow-y-auto">
+                  <table className="w-full text-slate-700 text-[11px] text-left">
+                    <thead>
+                      <tr className="bg-slate-50 border-b text-slate-400 font-bold uppercase text-[9px] tracking-wider sticky top-0 z-10">
+                        <th className="px-4 py-3">Name</th>
+                        <th className="px-4 py-3">Roll Number</th>
+                        <th className="px-4 py-3">Email</th>
+                        <th className="px-4 py-3 text-center">
+                          {isNotepadMode ? "Set & Marks" : "Score"}
+                        </th>
+                        <th className="px-4 py-3 text-center">Behavior Logs (Tab/Face/Noise/FS/Net)</th>
+                        <th className="px-4 py-3 text-center">Proctor Status</th>
+                        <th className="px-4 py-3 text-center">Mail Delivery</th>
+                        <th className="px-4 py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {analysisResults
+                        .filter((r) => {
+                          const cleanSearch = scorecardSearchQuery.toLowerCase().trim();
+                          const matchesSearch =
+                            r.studentName.toLowerCase().includes(cleanSearch) ||
+                            r.studentEmail.toLowerCase().includes(cleanSearch) ||
+                            (r.studentRollNumber || "").toLowerCase().includes(cleanSearch);
+
+                          if (scorecardStatusFilter === "all") return matchesSearch;
+                          if (scorecardStatusFilter === "completed") return matchesSearch && !r.terminated && (r.tabSwitchCount || 0) <= 3 && (r.faceWarningCount || 0) <= 5;
+                          if (scorecardStatusFilter === "terminated") return matchesSearch && r.terminated;
+                          if (scorecardStatusFilter === "suspicious") return matchesSearch && ((r.tabSwitchCount || 0) > 3 || (r.faceWarningCount || 0) > 5 || (r.noiseWarningCount || 0) > 3 || (r.fullScreenExitCount || 0) > 3);
+                          return matchesSearch;
+                        })
+                        .map((r, i) => (
+                          <tr key={i} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5 font-bold text-slate-800">{r.studentName}</td>
+                            <td className="px-4 py-2.5 font-semibold text-slate-650 uppercase tracking-wider">{r.studentRollNumber || "N/A"}</td>
+                            <td className="px-4 py-2.5 font-mono text-slate-400">{r.studentEmail}</td>
+                            <td className="px-4 py-2.5 text-center font-black text-indigo-600">
+                              {isNotepadMode ? (
+                                <div className="flex flex-col items-center gap-0.5">
+                                  <span className="text-[10px] font-bold text-purple-700">{r.assignedSet || "Assigned"}</span>
+                                  {r.isCompilerEvaluated || r.manuallyCorrected ? (
+                                    <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black px-2 py-0">
+                                      {r.score || 0} / {r.totalMarks} Marks
+                                    </Badge>
+                                  ) : (
+                                    <Badge className="bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold px-2 py-0">
+                                      Pending Compiler Eval
+                                    </Badge>
+                                  )}
+                                </div>
+                              ) : (
+                                `${r.score} / ${analysisStats?.totalMarks}`
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-center font-semibold text-slate-550 text-[10px]">
+                              Tab: <span className={r.tabSwitchCount > 0 ? "text-amber-600" : ""}>{r.tabSwitchCount || 0}</span> | Face: <span className={r.faceWarningCount > 0 ? "text-amber-650" : ""}>{r.faceWarningCount || 0}</span> | Noise: <span className={r.noiseWarningCount > 0 ? "text-amber-650" : ""}>{r.noiseWarningCount || 0}</span> | FS: <span className={r.fullScreenExitCount > 0 ? "text-amber-650" : ""}>{r.fullScreenExitCount || 0}</span> | Net: <span className={r.internetIssueCount > 0 ? "text-amber-650" : ""}>{r.internetIssueCount || 0}</span>
+                            </td>
+                            <td className="px-4 py-2.5 text-center">
+                              {r.terminated ? (
+                                <Badge className="bg-red-50 text-red-700 border border-red-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5">Terminated</Badge>
+                              ) : r.tabSwitchCount > 3 || r.faceWarningCount > 5 ? (
+                                <Badge className="bg-amber-50 text-amber-700 border border-amber-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 animate-bounce">Suspicious</Badge>
+                              ) : (
+                                <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5">Completed</Badge>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-center">
+                              {r.isEmailed ? (
+                                <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
+                                  <Mail className="h-2.5 w-2.5 text-emerald-650" /> Sent
+                                </Badge>
+                              ) : (
+                                <Badge className="bg-slate-50 text-slate-500 border border-slate-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
+                                  <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
+                                </Badge>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              <div className="flex gap-1.5 justify-end">
+                                {isNotepadMode && (
+                                  <>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      disabled={Boolean(actionLoadingMap[`eval_${(r.studentEmail || "").toLowerCase().trim()}`])}
+                                      className="h-7 px-2 text-[10px] gap-1 font-bold border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 rounded-lg flex items-center shadow-sm"
+                                      onClick={() => handleEvaluatePaperCodeCandidate(targetCode, r)}
+                                    >
+                                      {actionLoadingMap[`eval_${(r.studentEmail || "").toLowerCase().trim()}`] ? (
+                                        <>
+                                          <Loader2 className="h-3 w-3 animate-spin" /> Running...
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Cpu className="h-3 w-3" /> {r.isCompilerEvaluated ? "Re-Evaluate" : "Evaluate"}
+                                        </>
+                                      )}
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 bg-white text-slate-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
+                                      onClick={() => handleEnterManualPaperMarks(targetCode, r)}
+                                    >
+                                      <Edit2 className="h-3 w-3" /> Override
+                                    </Button>
+                                  </>
+                                )}
+                                {r.isActive && !r.terminated && (
+                                  <Button
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={actionLoadingMap[`terminate_${r.studentEmail}`]}
+                                    className="h-7 px-2 text-[10px] gap-1 font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg flex items-center shadow-sm"
+                                    onClick={() => handleTerminateStudent(targetCode, r.studentEmail)}
+                                  >
+                                    <AlertTriangle className="h-3 w-3" /> Terminate
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-blue-600 hover:bg-slate-50 hover:text-slate-800 rounded-lg flex items-center shadow-sm"
+                                  onClick={() => setViewingStudentResult(r)}
+                                >
+                                  <Eye className="h-3 w-3" /> View Answers
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={
+                                    Boolean(
+                                      actionLoadingMap[
+                                        `mail_${(r.studentEmail || "").toLowerCase().trim()}`
+                                      ]
+                                    ) || mailDispatch.running
+                                  }
+                                  className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-emerald-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
+                                  onClick={() => handleManualSendEmail(targetCode, r.studentEmail)}
+                                >
+                                  {actionLoadingMap[
+                                    `mail_${(r.studentEmail || "").toLowerCase().trim()}`
+                                  ] ? (
+                                    <>
+                                      <Loader2 className="h-3 w-3 animate-spin" /> Sending...
+                                    </>
+                                  ) : r.isEmailed ? (
+                                    <>
+                                      <RotateCcw className="h-3 w-3" /> Resend Mail
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Mail className="h-3 w-3" /> Send Mail
+                                    </>
+                                  )}
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-amber-600 hover:bg-amber-50 rounded-lg flex items-center shadow-sm"
+                                  onClick={() => handleResetAttempt(targetCode, r.studentEmail, r.studentName)}
+                                >
+                                  <RotateCcw className="h-3 w-3" /> Re-Attempt
+                                </Button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-[10px] text-slate-400 font-semibold">Horizontal grid displays every student's answer and time spent inline (Green = Correct, Red = Incorrect, Gray = Unanswered).</p>
+                  <div className="overflow-x-auto border border-slate-150 rounded-xl max-h-[400px] overflow-y-auto">
+                    <table className="w-full border-collapse text-left text-[11px] font-sans">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 sticky top-0 z-10">
+                          <th className="px-4 py-2.5 font-bold text-slate-700 sticky left-0 bg-slate-50 z-20 shadow-[2px_0_5px_rgba(0,0,0,0.05)] border-r border-slate-200">Candidate Name</th>
+                          <th className="px-3 py-2.5 font-bold text-slate-700 text-center border-r border-slate-200">Score</th>
+                          {(activeAnalysis.questions || []).map((q: any, qi: number) => {
+                            const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
+                            return (
+                              <th
+                                key={q._id || qi}
+                                title={`${q.question}\n\nCorrect Key: ${q.correctAnswer}`}
+                                className="px-3 py-2.5 font-extrabold text-slate-700 text-center min-w-[120px] cursor-help border-r border-slate-200 hover:bg-slate-100 transition-colors"
+                              >
+                                Q{qi + 1} <span className="text-[8px] bg-slate-200 text-slate-500 px-1 py-0.5 rounded ml-0.5">{qType}</span>
+                              </th>
+                            );
+                          })}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-150">
+                        {analysisResults.map((r, ri) => (
+                          <tr key={ri} className="hover:bg-slate-50/50">
+                            <td className="px-4 py-2.5 font-extrabold text-slate-900 sticky left-0 bg-white group-hover:bg-slate-50/50 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.05)] border-r border-slate-250">
+                              <div>{r.studentName}</div>
+                              <div className="text-[9px] font-normal text-slate-400">{r.studentEmail}</div>
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-black text-blue-600 border-r border-slate-200 bg-slate-50/10">
+                              {r.score}
+                            </td>
+                            {(activeAnalysis.questions || []).map((q: any) => {
+                              const ans = r.answers?.find((a: any) => String(a.questionId) === String(q._id));
+                              const selected = ans ? (ans.selectedOption || "").trim() : "";
+                              const cleanCorrect = (q.correctAnswer || "").trim();
+                              const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
+                              const time = ans ? ans.timeSpent || 0 : 0;
+
+                              let isCorrect = false;
+                              const isAnswered = selected !== "";
+
+                              if (isAnswered) {
+                                if (qType === "MCQ") {
+                                  const sel = selected.split(",").map((s: string) => s.trim().toUpperCase());
+                                  const cor = cleanCorrect.split(",").map((c: string) => c.trim().toUpperCase());
+                                  isCorrect = sel.length === 1 && sel[0] === cor[0];
+                                } else if (qType === "MSQ") {
+                                  const sel = selected.split(",").map((s: string) => s.trim().toUpperCase());
+                                  const cor = cleanCorrect.split(",").map((c: string) => c.trim().toUpperCase());
+                                  const hasIncorrect = sel.some((s: string) => !cor.includes(s));
+                                  isCorrect = !hasIncorrect && sel.length === cor.length;
+                                } else if (qType === "FIB") {
+                                  const alts = cleanCorrect.split(/[|/,]/).map((a: string) => a.toLowerCase().trim().replace(/\s+/g, " "));
+                                  const stud = selected.toLowerCase().trim().replace(/\s+/g, " ");
+                                  isCorrect = alts.some((a: string) => stud === a) || stud === cleanCorrect.toLowerCase().trim().replace(/\s+/g, " ");
+                                } else if (qType === "NUM") {
+                                  const sFloat = parseFloat(selected.replace(/\s+/g, ""));
+                                  const cFloat = parseFloat(cleanCorrect.replace(/\s+/g, ""));
+                                  isCorrect = !isNaN(sFloat) && !isNaN(cFloat) && sFloat === cFloat;
+                                } else if (qType === "DES") {
+                                  const stud = selected.toLowerCase().trim().replace(/\s+/g, " ");
+                                  const cor = cleanCorrect.toLowerCase().trim().replace(/\s+/g, " ");
+                                  isCorrect = stud.includes(cor);
+                                }
+                              }
+
+                              let cellBg = "bg-slate-50 text-slate-400 border-r border-slate-150";
+                              let formattedVal = "(Blank)";
+
+                              if (isAnswered) {
+                                cellBg = isCorrect
+                                  ? "bg-emerald-50 text-emerald-950 font-bold border-r border-emerald-150/50"
+                                  : "bg-red-50/70 text-red-950 border-r border-red-150/40";
+
+                                if (["MCQ", "MSQ"].includes(qType) && q.options) {
+                                  formattedVal = selected;
+                                } else {
+                                  formattedVal = selected.length > 20 ? selected.substring(0, 18) + "..." : selected;
+                                }
+                              }
+
+                              return (
+                                <td
+                                  key={q._id}
+                                  className={`px-3 py-2 text-center align-middle font-mono ${cellBg}`}
+                                  title={`Candidate Choice: ${selected || "(Unanswered)"}\nCorrect Answer: ${cleanCorrect}\nTime spent: ${time}s`}
+                                >
+                                  <div className="flex flex-col items-center justify-center gap-0.5">
+                                    <span className="text-[10px] leading-none">{formattedVal}</span>
+                                    <span className="text-[8px] opacity-60 font-semibold leading-none">{time}s</span>
+                                  </div>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* QUESTION-WISE ANALYSIS AND DIFFICULTY (Standard Assessments) */}
+            {!isNotepadMode && (analysisStats?.questionStats?.length || 0) > 0 && (
+              <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 text-left">
+                <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">Question-Wise Performance Breakdown</h3>
+                <div className="grid grid-cols-1 gap-3.5">
+                  {analysisStats?.questionStats.map((qs, i) => (
+                    <div key={qs._id || i} className="p-4 border border-slate-150 rounded-xl bg-slate-50/20 space-y-2 hover:border-indigo-200 hover:shadow-sm transition-all">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] bg-slate-200 text-slate-700 font-extrabold px-2 py-0.5 rounded font-mono">Q{i + 1}</span>
+                        <span className="text-[10px] bg-blue-50 text-blue-700 border border-blue-100 font-extrabold px-2 py-0.5 rounded uppercase">{qs.section}</span>
+                        <span className="text-[10px] text-slate-400 font-bold font-mono uppercase">{qs.questionType}</span>
+
+                        <Badge className={`${qs.difficultyColor} border text-[9px] font-extrabold uppercase rounded-full py-0.5 px-2 ml-1`}>
+                          {qs.difficulty}
+                        </Badge>
+
+                        <div className="ml-auto inline-flex items-center gap-3 text-[10px] font-bold text-slate-400">
+                          <span>Marks: {qs.marks}</span>
+                          <span>Avg Time: <strong className="text-slate-700 font-extrabold">{qs.avgTimeSpent}s</strong></span>
+                        </div>
+                      </div>
+
+                      <div className="text-slate-800 font-bold text-xs leading-normal">{qs.question}</div>
+
+                      <div className="pt-2 text-[10px]">
+                        <div className="flex justify-between font-bold text-slate-500 mb-1">
+                          <span>Attempts: {qs.totalAttempts}</span>
+                          <span>Correctness Rate: <strong className="text-indigo-600 font-black">{qs.correctnessRate}%</strong></span>
+                        </div>
+                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
+                          <div className="bg-emerald-500 h-full" style={{ width: `${qs.totalAttempts > 0 ? (qs.correctAttempts / qs.totalAttempts) * 100 : 0}%` }} title="Correct" />
+                          <div className="bg-red-400 h-full" style={{ width: `${qs.totalAttempts > 0 ? (qs.incorrectAttempts / qs.totalAttempts) * 100 : 0}%` }} title="Incorrect" />
+                        </div>
+                        <div className="flex gap-4 mt-1 font-bold text-slate-400">
+                          <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" /> Correct: {qs.correctAttempts}</span>
+                          <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 bg-red-400 rounded-full" /> Incorrect: {qs.incorrectAttempts}</span>
+                        </div>
+                      </div>
+
+                      <div className="mt-2 pt-2 border-t border-slate-100 text-[10px]">
+                        <div className="text-slate-500 font-extrabold mb-1">Candidate Time Spent List:</div>
+                        <div className="flex flex-wrap gap-1.5 max-h-[50px] overflow-y-auto">
+                          {analysisResults.map((r, ri) => {
+                            const ans = r.answers?.find((a: any) => String(a.questionId) === String(qs._id) || String(a.questionId) === String(qs.id));
+                            const time = ans ? Number(ans.timeSpent || 0) : 0;
+                            const mins = Math.floor(time / 60);
+                            const secs = time % 60;
+                            const timeStr = `${mins}m ${secs}s`;
+                            return (
+                              <span key={ri} className="bg-white border border-slate-200 px-2 py-0.5 rounded text-slate-700 font-mono text-[9px] font-bold shadow-2xs flex items-center gap-1" title={`${r.studentName} (${r.studentEmail})`}>
+                                <span>{r.studentName.split(" ")[0]}:</span>
+                                <span className="text-blue-600 font-black">{timeStr}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <>
       {(updating || !!adminLoaderMessage) && <Loader message={adminLoaderMessage || "Updating..."} />}
@@ -2191,7 +3673,7 @@ const AdminDashboard = () => {
       {/* ======================================= */}
       {/* 📁 SIDEBAR NAVIGATION PANEL */}
       {/* ======================================= */}
-      <aside className={`${isSidebarCollapsed ? "w-20 p-3" : "w-64 p-4"} sticky top-0 h-screen overflow-hidden bg-slate-900 text-slate-300 flex flex-col justify-between flex-shrink-0 border-r border-slate-950 transition-all duration-300 relative z-20`}>
+      <aside className={`${isSidebarCollapsed ? "w-20 p-3" : "w-[272px] p-3.5"} sticky top-0 h-screen overflow-hidden bg-slate-900 text-slate-300 flex flex-col justify-between flex-shrink-0 border-r border-slate-950 transition-all duration-300 relative z-20`}>
         <div className="flex-1 flex flex-col min-h-0 space-y-3">
           
           {/* Logo Brand & Collapse Toggle */}
@@ -2200,8 +3682,8 @@ const AdminDashboard = () => {
               <img src="/logo.png" alt="SecureExam Pro Logo" className="h-8 w-8 object-contain" />
               {!isSidebarCollapsed && (
                 <div className="flex flex-col text-left">
-                  <span className="font-bold text-white text-sm leading-none tracking-tight">SecureExam Pro</span>
-                  <span className={`text-[9px] font-semibold tracking-wider uppercase mt-0.5 ${isSystemAdmin ? "text-cyan-400" : "text-purple-400"}`}>
+                  <span className="font-bold text-white text-sm leading-none tracking-tight whitespace-nowrap">SecureExam Pro</span>
+                  <span className={`text-[9px] font-semibold tracking-wider uppercase mt-0.5 whitespace-nowrap ${isSystemAdmin ? "text-cyan-400" : "text-purple-400"}`}>
                     {isSystemAdmin ? "Core System Admin" : "Examiner Workstation"}
                   </span>
                 </div>
@@ -2224,78 +3706,58 @@ const AdminDashboard = () => {
               <button
                 onClick={() => setActiveTab("dashboard")}
                 title="Dashboard"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "dashboard"
                     ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Shield className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Dashboard</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Dashboard</span>}
               </button>
             </div>
 
             {/* SECTION 1: QUESTION PAPER MAKING */}
             <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
               {!isSidebarCollapsed && (
-                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-emerald-400/90">
+                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-emerald-400/90 whitespace-nowrap">
                   1. Question Paper Making
                 </div>
               )}
 
               <button
-                onClick={() => setActiveTab("exams")}
-                title="Assessments (Standard Online)"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                onClick={() => {
+                  setExamsSubTab("list");
+                  setActiveTab("exams");
+                }}
+                title="Assessments & Question Bank"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "exams"
                     ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Grid className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Assessments</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Assessments &amp; Q-Bank</span>}
               </button>
 
               <button
-                onClick={() => setActiveTab("questions")}
-                title="Question Banks"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
-                  activeTab === "questions"
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
-                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <FileText className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Question Banks</span>}
-              </button>
-
-              <button
-                onClick={() => setActiveTab("paper_code")}
-                title="Paper Code (Panel Share)"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                onClick={() => {
+                  setPaperCodeSubTab("drives");
+                  setActiveTab("paper_code");
+                }}
+                title="NotePad Code & Lobby Set Allocation"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "paper_code"
                     ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <FileSpreadsheet className="h-4 w-4 shrink-0 text-purple-400" />
-                {!isSidebarCollapsed && <span>Paper Code</span>}
-              </button>
-
-              <button
-                onClick={() => setActiveTab("set_allocation")}
-                title="Lobby Set Allocation Desk"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
-                  activeTab === "set_allocation"
-                    ? "bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/30"
-                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Layers className="h-4 w-4 shrink-0 text-amber-400" />
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-purple-300" />
                 {!isSidebarCollapsed && (
-                  <div className="flex items-center justify-between w-full">
-                    <span>Lobby Set Allocation</span>
-                    <Badge className="bg-amber-500/20 text-amber-300 text-[9px] px-1.5 py-0 border border-amber-400/30 font-extrabold">
+                  <div className="flex items-center justify-between w-full gap-1.5 min-w-0">
+                    <span className="whitespace-nowrap">NotePad Code &amp; Lobby</span>
+                    <Badge className="bg-amber-500/20 text-amber-300 text-[9px] px-1.5 py-0 border border-amber-400/30 font-extrabold shrink-0">
                       LIVE
                     </Badge>
                   </div>
@@ -2305,123 +3767,180 @@ const AdminDashboard = () => {
               <button
                 onClick={() => setActiveTab("interviews")}
                 title="AI Voice Interviews"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "interviews"
                     ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
-                {!isSidebarCollapsed && <span>AI Voice Interviews</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">AI Voice Interviews</span>}
               </button>
 
               <button
                 onClick={() => setActiveTab("coding_bank")}
                 title="Coding Question Bank"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "coding_bank"
                     ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Code2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                {!isSidebarCollapsed && <span>Coding Question Bank</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Coding Question Bank</span>}
               </button>
 
               <button
                 onClick={() => setActiveTab("settings")}
                 title="Proctor Configurations"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "settings"
                     ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Settings className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Proctor Configs</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Proctor Configs</span>}
               </button>
             </div>
 
             {/* SECTION 2: ANALYSIS & MONITOR */}
             <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
               {!isSidebarCollapsed && (
-                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-indigo-400/90">
+                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-indigo-400/90 whitespace-nowrap">
                   2. Analysis &amp; Monitor
                 </div>
               )}
 
               <button
                 onClick={() => setActiveTab("monitoring")}
-                title="Live Monitoring"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                title="Assessment Monitor & Analysis"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "monitoring"
                     ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Activity className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Live Monitoring</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Assessment Monitor &amp; Analysis</span>}
               </button>
 
               <button
-                onClick={() => setActiveTab("analysis")}
-                title="Exam Analysis"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
-                  activeTab === "analysis"
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
+                onClick={() => setActiveTab("notepad_monitoring")}
+                title="NotePad Code Monitor & Analysis"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
+                  activeTab === "notepad_monitoring"
+                    ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <BarChart3 className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Exam Analysis</span>}
+                <FileSpreadsheet className="h-4 w-4 shrink-0 text-purple-300" />
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">NotePad Monitor &amp; Analysis</span>}
               </button>
 
               <button
                 onClick={() => setActiveTab("coding_reports")}
                 title="Coding Reports & Analytics"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "coding_reports"
                     ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <BarChart3 className="h-4 w-4 shrink-0 text-indigo-400" />
-                {!isSidebarCollapsed && <span>Coding Reports &amp; Analytics</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Coding Reports &amp; Analytics</span>}
               </button>
 
               <button
                 onClick={() => setActiveTab("interview_analytics")}
                 title="AI Interview Reports"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "interview_analytics"
                     ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
-                {!isSidebarCollapsed && <span>AI Interview Reports</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">AI Interview Reports</span>}
               </button>
             </div>
 
-            {/* SECTION 3: STUDENT TEST / QA */}
+            {/* SECTION 3: SYSTEM ADMIN */}
             <div className="space-y-0.5 pt-2 border-t border-slate-800/80">
               {!isSidebarCollapsed && (
-                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-emerald-400/90">
-                  3. Student Exam Test
+                <div className="px-3 pb-1 text-[10px] font-black uppercase tracking-widest text-cyan-400/90 whitespace-nowrap">
+                  3. System Admin
                 </div>
               )}
               <button
                 onClick={() => setActiveTab("student_test")}
                 title="Test Exam as Student"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "student_test"
                     ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/30"
                     : "hover:bg-slate-800 text-emerald-300/90 hover:text-emerald-200"
                 }`}
               >
                 <MonitorCheck className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Test Exam as Student</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Test Exam as Student</span>}
               </button>
+
+              {isSystemAdmin && (
+                <>
+                  <button
+                    onClick={() => setActiveTab("examiners")}
+                    title="Examiners Directory"
+                    className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "justify-between gap-2 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
+                      activeTab === "examiners"
+                        ? "bg-cyan-600 text-white shadow-md shadow-cyan-600/30"
+                        : "hover:bg-slate-800 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Users className="h-4 w-4 shrink-0 text-cyan-400" />
+                      {!isSidebarCollapsed && <span className="whitespace-nowrap">Examiners Directory</span>}
+                    </span>
+                    {!isSidebarCollapsed && (
+                      <span className="text-[10px] font-mono bg-slate-800/90 text-cyan-300 px-1.5 py-0.5 rounded shrink-0">
+                        {directoryCounts.examiners || examinersList.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => setActiveTab("students")}
+                    title="Student Accounts"
+                    className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "justify-between gap-2 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
+                      activeTab === "students"
+                        ? "bg-cyan-600 text-white shadow-md shadow-cyan-600/30"
+                        : "hover:bg-slate-800 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <UserPlus className="h-4 w-4 shrink-0 text-cyan-400" />
+                      {!isSidebarCollapsed && <span className="whitespace-nowrap">Student Accounts</span>}
+                    </span>
+                    {!isSidebarCollapsed && (
+                      <span className="text-[10px] font-mono bg-slate-800/90 text-cyan-300 px-1.5 py-0.5 rounded shrink-0">
+                        {directoryCounts.students || moduleStats.totalStudents}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={() => setActiveTab("bulk")}
+                    title="Bulk Student Import"
+                    className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
+                      activeTab === "bulk"
+                        ? "bg-cyan-600 text-white shadow-md shadow-cyan-600/30"
+                        : "hover:bg-slate-800 text-slate-300 hover:text-white"
+                    }`}
+                  >
+                    <FileSpreadsheet className="h-4 w-4 shrink-0 text-cyan-400" />
+                    {!isSidebarCollapsed && <span className="whitespace-nowrap">Bulk Student Import</span>}
+                  </button>
+                </>
+              )}
             </div>
 
             {/* System & Account */}
@@ -2429,14 +3948,14 @@ const AdminDashboard = () => {
               <button
                 onClick={() => setActiveTab("profile")}
                 title="Admin Profile"
-                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3.5 py-2"} rounded-xl text-xs font-bold transition-all text-left ${
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
                   activeTab === "profile"
                     ? "bg-blue-600 text-white shadow-md shadow-blue-600/30"
                     : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
                 }`}
               >
                 <Users className="h-4 w-4 shrink-0" />
-                {!isSidebarCollapsed && <span>Admin Profile</span>}
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Admin Profile</span>}
               </button>
 
             </div>
@@ -2459,16 +3978,6 @@ const AdminDashboard = () => {
               </div>
             )}
           </div>
-          {isSystemAdmin && (
-            <Button
-              onClick={() => navigate("/system-admin")}
-              variant="outline"
-              className="w-full bg-slate-950 border-slate-800 text-cyan-400 hover:text-cyan-300 text-xs font-bold gap-2 justify-center h-9 rounded-xl mb-2"
-            >
-              <Shield className="h-3.5 w-3.5" /> {!isSidebarCollapsed && "System Admin Panel"}
-            </Button>
-          )}
-
           <Button
             onClick={handleLogout}
             title="Log Out"
@@ -2491,13 +4000,13 @@ const AdminDashboard = () => {
               {activeTab === "dashboard"
                 ? "Assessment Metrics & Analytics"
                 : activeTab === "exams"
-                  ? "Standard Assessments Dashboard"
+                  ? "Assessments & Question Bank"
                   : activeTab === "paper_code"
-                    ? "Paper Code Question Papers"
+                    ? "NotePad Code & Lobby Allocation"
                     : activeTab === "monitoring"
-                    ? "Student Telemetry & Proctor Monitor"
-                    : activeTab === "set_allocation"
-                        ? "Lobby Set Allocation Desk"
+                      ? "Assessment Monitor & Analysis"
+                      : activeTab === "notepad_monitoring"
+                        ? "NotePad Code Monitor & Analysis"
                         : activeTab === "coding_bank"
                           ? "Corporate Coding Question Bank"
                           : activeTab === "interviews"
@@ -2508,7 +4017,13 @@ const AdminDashboard = () => {
                             ? "Corporate Coding Examination Reports"
                             : activeTab === "student_test"
                               ? "Student Exam Attendance Simulator (QA)"
-                              : activeTab === "questions"
+                              : activeTab === "examiners"
+                                ? "Examiner Accounts & Personnel Directory"
+                                : activeTab === "students"
+                                  ? "Student Accounts, Register IDs & 6-Digit PINs"
+                                  : activeTab === "bulk"
+                                    ? "Bulk & Single Student Provisioning Import"
+                                    : activeTab === "questions"
                           ? "Question Bank Manager"
                           : activeTab === "analysis"
                             ? "Exam Performance Analysis"
@@ -2560,7 +4075,7 @@ const AdminDashboard = () => {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 truncate">
-                      Assessments, Set A–D Paper Codes, Coding Drives, Saru AI Interviews &amp; Live Proctoring
+                      Assessments, Set A–D NotePad Codes, Coding Drives, Saru AI Interviews &amp; Live Proctoring
                     </p>
                   </div>
                 </div>
@@ -2578,14 +4093,22 @@ const AdminDashboard = () => {
 
                   <CreateExamDialog onExamCreated={fetchExams} mode="standard" buttonLabel="New Assessment" />
 
-                  <CreateExamDialog onExamCreated={fetchExams} mode="paper_code" buttonLabel="New Paper Code" />
+                  <CreateExamDialog onExamCreated={fetchExams} mode="paper_code" buttonLabel="New NotePad Code" />
 
                   <Button
                     size="sm"
                     onClick={() => setActiveTab("monitoring")}
                     className="h-8 px-3 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-lg gap-1.5"
                   >
-                    <Activity className="h-3.5 w-3.5 text-emerald-400" /> Live Monitor
+                    <Activity className="h-3.5 w-3.5 text-emerald-400" /> Assessment Monitor
+                  </Button>
+
+                  <Button
+                    size="sm"
+                    onClick={() => setActiveTab("notepad_monitoring")}
+                    className="h-8 px-3 text-xs font-bold bg-purple-700 hover:bg-purple-800 text-white rounded-lg gap-1.5"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-purple-200" /> NotePad Monitor
                   </Button>
 
                   <Button
@@ -2620,14 +4143,14 @@ const AdminDashboard = () => {
                   )}
                 </button>
 
-                {/* KPI 2: Paper Code Drives */}
+                {/* KPI 2: NotePad Code Drives */}
                 <button
                   type="button"
                   onClick={() => setActiveTab("paper_code")}
                   className="bg-white border border-slate-200 hover:border-purple-300 rounded-xl px-3.5 py-2.5 shadow-xs text-left transition-colors"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Paper Codes</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">NotePad Codes</span>
                     <Layers className="h-3.5 w-3.5 text-purple-600" />
                   </div>
                   {loading ? (
@@ -2819,11 +4342,11 @@ const AdminDashboard = () => {
                   </div>
                 </div>
 
-                {/* Feature 3: Paper Code & Pre-Exam Lobby */}
+                {/* Feature 3: NotePad Code & Pre-Exam Lobby */}
                 <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs flex flex-col justify-between gap-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                      <Layers className="h-3.5 w-3.5 text-purple-600" /> Paper Code &amp; Lobby
+                      <Layers className="h-3.5 w-3.5 text-purple-600" /> NotePad Code &amp; Lobby
                     </span>
                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
                       Set A / B / C / D
@@ -2852,12 +4375,15 @@ const AdminDashboard = () => {
                       onClick={() => setActiveTab("paper_code")}
                       className="flex-1 h-7 text-[11px] font-bold border-slate-200"
                     >
-                      Paper Codes
+                      NotePad Codes
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab("set_allocation")}
+                      onClick={() => {
+                        setPaperCodeSubTab("lobby");
+                        setActiveTab("paper_code");
+                      }}
                       className="flex-1 h-7 text-[11px] font-bold border-purple-200 text-purple-700 hover:bg-purple-50"
                     >
                       Lobby Sets
@@ -2895,7 +4421,10 @@ const AdminDashboard = () => {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab("questions")}
+                      onClick={() => {
+                        setExamsSubTab("questions");
+                        setActiveTab("exams");
+                      }}
                       className="flex-1 h-7 text-[11px] font-bold border-slate-200"
                     >
                       Q-Banks
@@ -2903,7 +4432,10 @@ const AdminDashboard = () => {
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab("analysis")}
+                      onClick={() => {
+                        setAssessmentOpsSubTab("analysis");
+                        setActiveTab("monitoring");
+                      }}
                       className="flex-1 h-7 text-[11px] font-bold border-blue-200 text-blue-700 hover:bg-blue-50"
                     >
                       Analysis
@@ -2927,7 +4459,7 @@ const AdminDashboard = () => {
                             : "text-slate-600 hover:text-slate-900"
                         }`}
                       >
-                        Standard &amp; Paper ({exams.length})
+                        Standard &amp; NotePad Code ({exams.length})
                       </button>
                       <button
                         type="button"
@@ -2984,7 +4516,7 @@ const AdminDashboard = () => {
                         </div>
                       ) : exams.length === 0 ? (
                         <div className="text-center py-8 text-slate-400 text-xs font-semibold">
-                          No standard or paper code drives created yet.
+                          No standard or NotePad Code drives created yet.
                         </div>
                       ) : (
                         exams.slice(0, 6).map((ex) => (
@@ -3004,7 +4536,7 @@ const AdminDashboard = () => {
                                   </Badge>
                                 ) : isPaperCodeType(ex.assessmentType) ? (
                                   <Badge className="bg-purple-50 text-purple-700 border-purple-200 text-[10px] rounded font-bold py-0 px-1.5">
-                                    Paper Code
+                                    NotePad Code
                                   </Badge>
                                 ) : (
                                   <Badge className="bg-blue-50 text-blue-700 border-blue-100 text-[10px] rounded font-bold py-0 px-1.5">
@@ -3030,7 +4562,16 @@ const AdminDashboard = () => {
                               variant="outline"
                               onClick={() => {
                                 setMonitorExam(ex);
-                                setActiveTab("monitoring");
+                                setViewingExamAnalysis(ex);
+                                setSelectedExamCodeForAnalysis(ex.examCode);
+                                void handleOpenAnalysis(ex, { stayOnCurrentTab: true });
+                                if (isPaperCodeType(ex.assessmentType)) {
+                                  setNotepadOpsSubTab("monitor");
+                                  setActiveTab("notepad_monitoring");
+                                } else {
+                                  setAssessmentOpsSubTab("monitor");
+                                  setActiveTab("monitoring");
+                                }
                               }}
                               className="h-7 px-2.5 text-[11px] font-bold border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 rounded-md shrink-0"
                             >
@@ -3200,18 +4741,18 @@ const AdminDashboard = () => {
                       <div className="flex gap-2">
                         <Button
                           size="sm"
-                          onClick={() => setActiveTab("users_mgmt")}
+                          onClick={() => setActiveTab("examiners")}
                           className="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] h-7 rounded-lg"
                         >
-                          Manage Users
+                          Examiners
                         </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => navigate("/system-admin")}
+                          onClick={() => setActiveTab("students")}
                           className="flex-1 border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] h-7 rounded-lg"
                         >
-                          Admin Console
+                          Students
                         </Button>
                       </div>
                     </div>
@@ -3221,6 +4762,43 @@ const AdminDashboard = () => {
             </div>
           ) : activeTab === "exams" ? (
             <>
+              {/* Consolidated Sub-Tab Switcher: Assessments List & Question Bank */}
+              <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setExamsSubTab("list")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                      examsSubTab === "list"
+                        ? "bg-white text-blue-700 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Grid className="h-3.5 w-3.5" /> Assessments ({standardExamsList.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExamsSubTab("questions")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                      examsSubTab === "questions"
+                        ? "bg-white text-blue-700 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Question Bank
+                  </button>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+                  <span>{totalQuestionsPool} Questions</span>
+                  <span className="text-slate-300">•</span>
+                  <span>{sumAggregateMarks} Total Marks</span>
+                </div>
+              </div>
+
+              {examsSubTab === "questions" ? (
+                renderQuestionBankPanel("standard")
+              ) : (
+                <>
               {/* Slim Assessments Stats Strip */}
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 <div className="bg-white border border-slate-200/80 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
@@ -3342,110 +4920,151 @@ const AdminDashboard = () => {
                     No standard assessments match your filter query.
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-xl border border-slate-200">
+                  <div className="rounded-xl border border-slate-200 overflow-hidden">
                     <table className="w-full text-slate-700 text-xs">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-400 uppercase font-bold text-[10px] tracking-wider text-left">
-                          <th className="px-5 py-3.5">Assessment Title</th>
-                          <th className="px-5 py-3.5">Exam Code</th>
-                          <th className="px-5 py-3.5">Duration</th>
-                          <th className="px-5 py-3.5 text-center">Questions Count</th>
-                          <th className="px-5 py-3.5 text-center">Total Marks</th>
-                          <th className="px-5 py-3.5 text-right">Actions</th>
+                          <th className="px-3.5 py-3">Assessment Title</th>
+                          <th className="px-3 py-3 whitespace-nowrap">Exam Code</th>
+                          <th className="px-3 py-3 whitespace-nowrap">Duration</th>
+                          <th className="px-3 py-3 text-center whitespace-nowrap">Questions</th>
+                          <th className="px-3 py-3 text-center whitespace-nowrap">Marks</th>
+                          <th className="px-3.5 py-3 text-right whitespace-nowrap">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredStandardExams.map((exam) => (
                           <tr key={exam._id} className="hover:bg-slate-50/50 transition-colors">
-                            <td className="px-5 py-4 text-left">
-                              <div className="font-bold text-slate-900">{exam.title}</div>
+                            <td className="px-3.5 py-3 text-left max-w-[290px]">
+                              <div className="font-bold text-slate-900 truncate" title={exam.title}>{exam.title}</div>
                               {exam.createdBy && (
-                                <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 text-slate-600 text-[10px] px-1.5 py-0.5 rounded font-mono font-semibold mt-1">
-                                  <span>Examiner:</span>
-                                  <span className="text-slate-900 font-bold">{exam.createdBy}</span>
+                                <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 text-slate-600 text-[10px] px-1.5 py-0.5 rounded font-mono font-semibold mt-1 max-w-full">
+                                  <span className="shrink-0">Examiner:</span>
+                                  <span className="text-slate-900 font-bold truncate">{exam.createdBy}</span>
                                 </div>
                               )}
-                              <div className="text-[10px] text-slate-400 font-semibold mt-1">
+                              <div className="text-[10px] text-slate-400 font-semibold mt-1 leading-tight">
                                 Start: {exam.startTime ? new Date(exam.startTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"} | End: {exam.endTime ? new Date(exam.endTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
                               </div>
                             </td>
-                            <td className="px-5 py-4 font-mono font-bold text-slate-400 text-left uppercase">{exam.examCode}</td>
-                            <td className="px-5 py-4 text-slate-500 text-left">{exam.duration} mins</td>
-                            <td className="px-5 py-4 text-center font-bold text-slate-500">{Array.isArray(exam.questions) ? exam.questions.length : (exam.questionCount || 0)}</td>
-                            <td className="px-5 py-4 text-center font-black text-slate-900">{Array.isArray(exam.questions) ? calculateTotalMarks(exam.questions) : (exam.totalMarks || 0)}</td>
-                            <td className="px-5 py-4 text-right">
-                              <div className="inline-flex gap-1.5 justify-end">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title={exam.isResultReleased ? "Hide Results from Students" : "Release Results to Students"}
-                                  className={`h-8 px-2 text-xs gap-1 font-semibold ${
-                                    exam.isResultReleased
-                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                                      : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
-                                  }`}
-                                  onClick={() => handleToggleResultRelease(exam)}
-                                >
-                                  {exam.isResultReleased ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
-                                  {exam.isResultReleased ? "Released" : "Release Results"}
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Send Scorecards manually to candidates"
-                                  className="h-8 px-2 text-xs gap-1 border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 font-semibold"
-                                  onClick={() => handleManualSendScores(exam)}
-                                >
-                                  <Mail className="h-3.5 w-3.5" /> Send Scores
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Test how a student attends this assessment"
-                                  className="h-8 px-2 text-xs gap-1 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold"
-                                  onClick={() => {
-                                    localStorage.setItem("currentExamCode", exam.examCode);
-                                    navigate(`/exam/${exam.examCode}`);
-                                  }}
-                                >
-                                  <Play className="h-3.5 w-3.5 fill-current" /> Test
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Manage Questions"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-blue-600 font-semibold"
-                                  onClick={() => handleOpenQuestions(exam)}
-                                >
-                                  <FileText className="h-3.5 w-3.5" /> Questions
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Edit Details"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-amber-600 font-semibold"
-                                  onClick={() => handleOpenEdit(exam)}
-                                >
-                                  <Edit2 className="h-3.5 w-3.5" /> Edit
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Clone Pool"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-purple-600 font-semibold"
-                                  onClick={() => handleOpenClone(exam)}
-                                >
-                                  <Copy className="h-3.5 w-3.5" /> Clone
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Delete Exam"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-red-50 hover:text-red-700 text-red-600 font-semibold"
-                                  onClick={() => handleDeleteExam(exam)}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                                </Button>
+                            <td className="px-3 py-3 font-mono font-bold text-slate-500 text-left uppercase whitespace-nowrap">{exam.examCode}</td>
+                            <td className="px-3 py-3 text-slate-600 text-left whitespace-nowrap">{exam.duration} mins</td>
+                            <td className="px-3 py-3 text-center font-bold text-slate-600 whitespace-nowrap">{Array.isArray(exam.questions) ? exam.questions.length : (exam.questionCount || 0)}</td>
+                            <td className="px-3 py-3 text-center font-black text-slate-900 whitespace-nowrap">{Array.isArray(exam.questions) ? calculateTotalMarks(exam.questions) : (exam.totalMarks || 0)}</td>
+                            <td className="px-3.5 py-3 text-right">
+                              <div className="flex flex-col items-end gap-1.5">
+                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5 whitespace-nowrap">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title={exam.isResultReleased ? "Hide Results from Students" : "Release Results to Students"}
+                                    className={`h-7 px-2 text-[11px] gap-1 font-semibold whitespace-nowrap ${
+                                      exam.isResultReleased
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                        : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                    }`}
+                                    onClick={() => handleToggleResultRelease(exam)}
+                                  >
+                                    {exam.isResultReleased ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                                    {exam.isResultReleased ? "Released" : "Release Results"}
+                                  </Button>
+                                  {(exam.mailStats?.emailedCount || 0) > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(actionLoadingMap[`fetchMail_${exam.examCode}`]) || mailDispatch.running}
+                                      onClick={() => handleViewSentMailData(exam)}
+                                      title="View sent & pending mail delivery details"
+                                      className={`h-7 px-2 text-[11px] gap-1 font-bold rounded-md border inline-flex items-center whitespace-nowrap transition ${
+                                        (exam.mailStats?.pendingCount || 0) === 0
+                                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                          : "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                      }`}
+                                    >
+                                      <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                      Mails Sent: {exam.mailStats.emailedCount}/{exam.mailStats.totalResults}
+                                    </button>
+                                  )}
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={Boolean(actionLoadingMap[`fetchMail_${exam.examCode}`]) || mailDispatch.running}
+                                    title={
+                                      (exam.mailStats?.emailedCount || 0) > 0
+                                        ? "Resend scorecards or send pending mails"
+                                        : "Send Scorecards manually to candidates"
+                                    }
+                                    className={`h-7 px-2 text-[11px] gap-1 font-semibold whitespace-nowrap ${
+                                      (exam.mailStats?.emailedCount || 0) > 0
+                                        ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                        : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                                    }`}
+                                    onClick={() => handleManualSendScores(exam)}
+                                  >
+                                    {actionLoadingMap[`fetchMail_${exam.examCode}`] ? (
+                                      <>
+                                        <Loader2 className="h-3 w-3 animate-spin" /> Loading...
+                                      </>
+                                    ) : (exam.mailStats?.emailedCount || 0) > 0 ? (
+                                      <>
+                                        <RotateCcw className="h-3 w-3" /> Resend Mail
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Mail className="h-3 w-3" /> Send Scores
+                                      </>
+                                    )}
+                                  </Button>
+                                </div>
+                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5 whitespace-nowrap">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Test how a student attends this assessment"
+                                    className="h-7 px-2 text-[11px] gap-1 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold whitespace-nowrap"
+                                    onClick={() => {
+                                      localStorage.setItem("currentExamCode", exam.examCode);
+                                      navigate(`/exam/${exam.examCode}`);
+                                    }}
+                                  >
+                                    <Play className="h-3 w-3 fill-current" /> Test
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Manage Questions"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-blue-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleOpenQuestions(exam)}
+                                  >
+                                    <FileText className="h-3 w-3" /> Questions
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Edit Details"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-amber-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleOpenEdit(exam)}
+                                  >
+                                    <Edit2 className="h-3 w-3" /> Edit
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Clone Pool"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-purple-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleOpenClone(exam)}
+                                  >
+                                    <Copy className="h-3 w-3" /> Clone
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Delete Exam"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-red-50 hover:text-red-700 text-red-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleDeleteExam(exam)}
+                                  >
+                                    <Trash2 className="h-3 w-3" /> Delete
+                                  </Button>
+                                </div>
                               </div>
                             </td>
                           </tr>
@@ -3456,57 +5075,122 @@ const AdminDashboard = () => {
                 )}
 
               </div>
+                </>
+              )}
             </>
           ) : activeTab === "paper_code" ? (
             <>
-              {/* Slim Paper Code Stats Strip */}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="rounded-lg bg-purple-50 border border-purple-100 p-2 text-purple-600">
-                      <FileSpreadsheet className="h-4 w-4" />
-                    </div>
-                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Paper Code Drives</p>
-                  </div>
-                  <p className="text-xl font-black text-slate-900">{paperCodeExamsList.length}</p>
+              {/* Consolidated Sub-Tab Switcher: NotePad Code Drives, Lobby Set Allocation & Set Questions */}
+              <div className="bg-white border border-purple-200/80 rounded-xl px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setPaperCodeSubTab("drives")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                      paperCodeSubTab === "drives"
+                        ? "bg-white text-purple-700 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" /> NotePad Code ({paperCodeExamsList.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaperCodeSubTab("lobby")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                      paperCodeSubTab === "lobby"
+                        ? "bg-white text-amber-700 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Lobby Set Allocation</span>
+                    <Badge className="bg-amber-500/15 text-amber-700 border border-amber-300 text-[9px] px-1.5 py-0 font-extrabold">
+                      LIVE
+                    </Badge>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaperCodeSubTab("sets")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                      paperCodeSubTab === "sets"
+                        ? "bg-white text-purple-700 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    <FileText className="h-3.5 w-3.5" /> Set Questions &amp; Test Cases
+                  </button>
                 </div>
 
-                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="rounded-lg bg-purple-50 border border-purple-100 p-2 text-purple-600">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setActiveTab("notepad_monitoring")}
+                  className="h-8 px-3 text-[11px] font-bold border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100 gap-1.5"
+                >
+                  <Activity className="h-3.5 w-3.5" /> NotePad Monitor &amp; Analysis
+                </Button>
+              </div>
+
+              {paperCodeSubTab === "lobby" ? (
+                <SetAllocationManagement exams={exams} onRefreshExams={fetchExams} />
+              ) : paperCodeSubTab === "sets" ? (
+                renderQuestionBankPanel("notepad")
+              ) : (
+                <>
+              {/* Slim NotePad Code Stats Strip */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-3 shadow-sm flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="rounded-lg bg-purple-50 border border-purple-100 p-2 text-purple-600 shrink-0">
+                      <FileSpreadsheet className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">NotePad Code Drives</p>
+                  </div>
+                  <p className="text-xl font-black text-slate-900 tabular-nums shrink-0">{paperCodeExamsList.length}</p>
+                </div>
+
+                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-3 shadow-sm flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="rounded-lg bg-purple-50 border border-purple-100 p-2 text-purple-600 shrink-0">
                       <Layers className="h-4 w-4" />
                     </div>
-                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Question Sets</p>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">Question Sets</p>
                   </div>
-                  <p className="text-xl font-black text-slate-900">
+                  <p className="text-xl font-black text-slate-900 tabular-nums shrink-0">
                     {paperCodeExamsList.reduce((sum, e) => sum + (Array.isArray(e.questionSets) ? e.questionSets.length : 4), 0)}
                   </p>
                 </div>
 
-                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-2.5 shadow-sm flex items-center justify-between">
-                  <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Quick Nav</p>
-                  <div className="flex items-center gap-1.5">
+                <div className="bg-white border border-purple-200/70 rounded-xl px-4 py-3 shadow-sm flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="rounded-lg bg-amber-50 border border-amber-100 p-2 text-amber-600 shrink-0">
+                      <Activity className="h-4 w-4" />
+                    </div>
+                    <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider truncate">Quick Nav</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab("set_allocation")}
-                      className="h-7 px-2 text-[11px] font-bold border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                      onClick={() => setPaperCodeSubTab("lobby")}
+                      className="h-7 px-2.5 text-[11px] font-bold border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 whitespace-nowrap"
                     >
                       Lobby Sets
                     </Button>
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => setActiveTab("monitoring")}
-                      className="h-7 px-2 text-[11px] font-bold border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100"
+                      onClick={() => setActiveTab("notepad_monitoring")}
+                      className="h-7 px-2.5 text-[11px] font-bold border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100 whitespace-nowrap"
                     >
-                      Monitor
+                      NotePad Monitor
                     </Button>
                   </div>
                 </div>
               </div>
 
-              {/* Paper Code Table Section */}
+              {/* NotePad Code Table Section */}
               <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm overflow-hidden p-4 space-y-3">
                 {isSystemAdmin && (
                   <div className="bg-slate-900 border border-slate-800 text-white px-3.5 py-2 rounded-lg flex flex-wrap items-center justify-between gap-2 text-left">
@@ -3547,7 +5231,7 @@ const AdminDashboard = () => {
                   <div className="relative w-full max-w-sm">
                     <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
                     <Input
-                      placeholder="Filter paper codes by title, code, or examiner..."
+                      placeholder="Filter NotePad Codes by title, code, or examiner..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       className="pl-9 bg-slate-50/50 border-slate-200 text-xs h-10 w-full"
@@ -3564,7 +5248,7 @@ const AdminDashboard = () => {
                     >
                       <RotateCcw className={`h-3.5 w-3.5 text-purple-600 ${refreshingTab === "paper_code" ? "animate-spin" : ""}`} /> Refresh List
                     </Button>
-                    <CreateExamDialog onExamCreated={fetchExams} mode="paper_code" buttonLabel="Create Paper Code" />
+                    <CreateExamDialog onExamCreated={fetchExams} mode="paper_code" buttonLabel="Create NotePad Code" />
                   </div>
                 </div>
 
@@ -3573,102 +5257,172 @@ const AdminDashboard = () => {
                 ) : filteredPaperCodeExams.length === 0 ? (
                   <div className="text-center py-14 space-y-3 bg-purple-50/30 rounded-2xl border border-dashed border-purple-200">
                     <FileSpreadsheet className="h-9 w-9 text-purple-400 mx-auto" />
-                    <div className="text-sm font-bold text-slate-700">No Paper Code Question Papers found</div>
+                    <div className="text-sm font-bold text-slate-700">No NotePad Code Drives found</div>
                     <p className="text-xs text-slate-500 max-w-md mx-auto">
-                      Create a dedicated Set A / B / C / D question paper to share securely inside the candidate panel and manage sets via Lobby Set Allocation.
+                      Create a dedicated Set A / B / C / D NotePad Code drive to share inside the candidate panel and manage sets via Lobby Set Allocation.
                     </p>
                   </div>
                 ) : (
                   <div className="overflow-x-auto rounded-xl border border-slate-200">
                     <table className="w-full text-slate-700 text-xs">
                       <thead>
-                        <tr className="bg-purple-50/60 border-b border-slate-200 text-slate-500 uppercase font-bold text-[10px] tracking-wider text-left">
-                          <th className="px-5 py-3.5">Paper Code Title</th>
-                          <th className="px-5 py-3.5">Exam Code</th>
-                          <th className="px-5 py-3.5 text-center">Question Sets</th>
-                          <th className="px-5 py-3.5 text-center">Window / Control</th>
-                          <th className="px-5 py-3.5 text-right">Actions</th>
+                        <tr className="bg-purple-50/60 border-b border-slate-200 text-slate-500 uppercase font-bold text-[10px] tracking-wider text-left whitespace-nowrap">
+                          <th className="px-4 py-3">NotePad Code Title</th>
+                          <th className="px-3 py-3">Exam Code</th>
+                          <th className="px-3 py-3 text-center">Question Sets</th>
+                          <th className="px-3 py-3 text-center">Window / Control</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredPaperCodeExams.map((exam) => (
                           <tr key={exam._id} className="hover:bg-purple-50/20 transition-colors">
-                            <td className="px-5 py-4 text-left">
-                              <div className="flex items-center gap-2">
+                            <td className="px-4 py-3.5 text-left align-middle min-w-[230px]">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-bold text-slate-900">{exam.title}</span>
-                                <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] font-bold">
+                                <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] font-bold shrink-0">
                                   Panel Share
                                 </Badge>
                               </div>
                               {exam.createdBy && (
-                                <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 text-slate-600 text-[10px] px-1.5 py-0.5 rounded font-mono font-semibold mt-1">
+                                <div className="inline-flex items-center gap-1 bg-slate-100 border border-slate-200 text-slate-600 text-[10px] px-1.5 py-0.5 rounded font-mono font-semibold mt-1 max-w-full truncate">
                                   <span>Examiner:</span>
-                                  <span className="text-slate-900 font-bold">{exam.createdBy}</span>
+                                  <span className="text-slate-900 font-bold truncate">{exam.createdBy}</span>
                                 </div>
                               )}
-                              <div className="text-[10px] text-slate-400 font-semibold mt-1">
-                                Start: {exam.startTime ? new Date(exam.startTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"} | End: {exam.endTime ? new Date(exam.endTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-400 font-semibold mt-1">
+                                <span className="whitespace-nowrap">
+                                  Start: {exam.startTime ? new Date(exam.startTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
+                                </span>
+                                <span className="text-slate-300">|</span>
+                                <span className="whitespace-nowrap">
+                                  End: {exam.endTime ? new Date(exam.endTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "N/A"}
+                                </span>
                               </div>
                             </td>
-                            <td className="px-5 py-4 font-mono font-bold text-purple-700 text-left uppercase">{exam.examCode}</td>
-                            <td className="px-5 py-4 text-center">
+                            <td className="px-3 py-3.5 font-mono font-bold text-purple-700 text-left uppercase align-middle whitespace-nowrap">{exam.examCode}</td>
+                            <td className="px-3 py-3.5 text-center align-middle whitespace-nowrap">
                               <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-purple-50 border border-purple-200 text-purple-800 font-bold text-[11px]">
                                 {Array.isArray(exam.questionSets) && exam.questionSets.length > 0 ? exam.questionSets.length : 4} Sets
                               </span>
                             </td>
-                            <td className="px-5 py-4 text-center font-semibold text-slate-500">
-                              {Number(exam.duration) > 0 ? `${exam.duration} mins` : "Untimed (Examiner Close)"}
+                            <td className="px-3 py-3.5 text-center font-semibold text-slate-500 align-middle whitespace-nowrap">
+                              {Number(exam.duration) > 0 ? `${exam.duration} mins` : "Untimed • Examiner Close"}
                             </td>
-                            <td className="px-5 py-4 text-right">
-                              <div className="inline-flex flex-wrap gap-1.5 justify-end">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Test Paper View as Student"
-                                  className="h-8 px-2 text-xs gap-1 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold"
-                                  onClick={() => {
-                                    localStorage.setItem("currentExamCode", exam.examCode);
-                                    navigate(`/exam/${exam.examCode}`);
-                                  }}
-                                >
-                                  <Play className="h-3.5 w-3.5 fill-current" /> Test
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Inspect Paper Sets"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-blue-600 font-semibold"
-                                  onClick={() => handleOpenQuestions(exam)}
-                                >
-                                  <FileText className="h-3.5 w-3.5" /> Sets
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Edit Details"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-amber-600 font-semibold"
-                                  onClick={() => handleOpenEdit(exam)}
-                                >
-                                  <Edit2 className="h-3.5 w-3.5" /> Edit
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Clone Paper Code"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-purple-600 font-semibold"
-                                  onClick={() => handleOpenClone(exam)}
-                                >
-                                  <Copy className="h-3.5 w-3.5" /> Clone
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  title="Delete Paper Code"
-                                  className="h-8 px-2 text-xs gap-1 border-slate-200 hover:bg-red-50 hover:text-red-700 text-red-600 font-semibold"
-                                  onClick={() => handleDeleteExam(exam)}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                                </Button>
+                            <td className="px-4 py-3.5 text-right align-middle">
+                              <div className="flex flex-col items-end gap-1.5">
+                                <div className="inline-flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title={exam.isResultReleased ? "Hide Results from Students" : "Release Evaluated Results to Students"}
+                                    className={`h-7 px-2 text-[11px] gap-1 font-semibold whitespace-nowrap ${
+                                      exam.isResultReleased
+                                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                        : "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                    }`}
+                                    onClick={() => handleToggleResultRelease(exam)}
+                                  >
+                                    {exam.isResultReleased ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                                    {exam.isResultReleased ? "Released" : "Release Results"}
+                                  </Button>
+                                  {(exam.mailStats?.emailedCount || 0) > 0 && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(actionLoadingMap[`fetchMail_${exam.examCode}`]) || mailDispatch.running}
+                                      onClick={() => handleViewSentMailData(exam)}
+                                      title="View sent & pending mail delivery details"
+                                      className={`h-7 px-2 text-[11px] gap-1 font-bold rounded-md border inline-flex items-center whitespace-nowrap transition ${
+                                        (exam.mailStats?.pendingCount || 0) === 0
+                                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                          : "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                      }`}
+                                    >
+                                      <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                      Mails Sent: {exam.mailStats.emailedCount}/{exam.mailStats.totalResults}
+                                    </button>
+                                  )}
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={Boolean(actionLoadingMap[`fetchMail_${exam.examCode}`]) || mailDispatch.running}
+                                    title={
+                                      (exam.mailStats?.emailedCount || 0) > 0
+                                        ? "Resend scorecards or send pending mails"
+                                        : "Send Scorecards to evaluated candidates"
+                                    }
+                                    className={`h-7 px-2 text-[11px] gap-1 font-semibold whitespace-nowrap ${
+                                      (exam.mailStats?.emailedCount || 0) > 0
+                                        ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                        : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                                    }`}
+                                    onClick={() => handleManualSendScores(exam)}
+                                  >
+                                    {actionLoadingMap[`fetchMail_${exam.examCode}`] ? (
+                                      <>
+                                        <Loader2 className="h-3 w-3 animate-spin" /> Loading...
+                                      </>
+                                    ) : (exam.mailStats?.emailedCount || 0) > 0 ? (
+                                      <>
+                                        <RotateCcw className="h-3 w-3" /> Resend Mail
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Mail className="h-3 w-3" /> Send Scores
+                                      </>
+                                    )}
+                                  </Button>
+                                </div>
+                                <div className="inline-flex flex-nowrap items-center justify-end gap-1.5 whitespace-nowrap">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Test Notepad Exam as Student"
+                                    className="h-7 px-2 text-[11px] gap-1 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold whitespace-nowrap"
+                                    onClick={() => {
+                                      localStorage.setItem("currentExamCode", exam.examCode);
+                                      navigate(`/exam/${exam.examCode}`);
+                                    }}
+                                  >
+                                    <Play className="h-3 w-3 fill-current" /> Test
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Inspect & Edit Coding Sets + Test Cases"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-blue-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleOpenQuestions(exam)}
+                                  >
+                                    <FileText className="h-3 w-3" /> Sets
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Edit Timing / Title"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-amber-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleOpenEdit(exam)}
+                                  >
+                                    <Edit2 className="h-3 w-3" /> Edit
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Clone NotePad Code"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-slate-50 hover:text-slate-800 text-purple-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleOpenClone(exam)}
+                                  >
+                                    <Copy className="h-3 w-3" /> Clone
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    title="Delete NotePad Code"
+                                    className="h-7 px-2 text-[11px] gap-1 border-slate-200 hover:bg-red-50 hover:text-red-700 text-red-600 font-semibold whitespace-nowrap"
+                                    onClick={() => handleDeleteExam(exam)}
+                                  >
+                                    <Trash2 className="h-3 w-3" /> Delete
+                                  </Button>
+                                </div>
                               </div>
                             </td>
                           </tr>
@@ -3678,34 +5432,98 @@ const AdminDashboard = () => {
                   </div>
                 )}
               </div>
+                </>
+              )}
             </>
-          ) : activeTab === "monitoring" ? (
+          ) : activeTab === "monitoring" || activeTab === "notepad_monitoring" ? (() => {
+            const isNotepadMonitor = activeTab === "notepad_monitoring";
+            const monitorDrivesPool = isNotepadMonitor ? paperCodeExamsList : standardExamsList;
+            const activeMonitorExam =
+              monitorExam && (isNotepadMonitor === isPaperCodeType(monitorExam.assessmentType))
+                ? monitorExam
+                : null;
+            const opsSubTab = isNotepadMonitor ? notepadOpsSubTab : assessmentOpsSubTab;
+            const setOpsSubTab = isNotepadMonitor ? setNotepadOpsSubTab : setAssessmentOpsSubTab;
+
+            return (
             <div className="space-y-6">
-              {/* Header Title & Selector */}
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
+              {/* Header Title, Segmented Switcher & Shared Drive Selector */}
+              <div className={`bg-white border rounded-2xl p-5 shadow-sm space-y-4 ${isNotepadMonitor ? "border-purple-200/80" : "border-slate-200"}`}>
                 <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                  <div className="text-left">
-                    <h2 className="text-lg font-bold text-slate-900">Student Proctor & Submission Monitor</h2>
-                    <p className="text-xs text-slate-400">Track active test-takers, review metrics, and manage exam sessions in real-time.</p>
+                  <div className="text-left space-y-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-lg font-bold text-slate-900">
+                        {isNotepadMonitor
+                          ? "NotePad Code Monitor & Analysis"
+                          : "Assessment Monitor & Analysis"}
+                      </h2>
+                      <Badge className={`text-[10px] font-bold px-2 py-0.5 border ${isNotepadMonitor ? "bg-purple-50 text-purple-700 border-purple-200" : "bg-blue-50 text-blue-700 border-blue-200"}`}>
+                        {isNotepadMonitor ? "Set A–D NotePad Code" : "Standard Assessment"}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {isNotepadMonitor
+                        ? "Track live NotePad Code sessions and run post-exam compiler evaluations & scorecards from one place."
+                        : "Monitor active assessment candidates live and inspect scorecards, response matrix & analytics."}
+                    </p>
+                    <div className="inline-flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setOpsSubTab("monitor")}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                          opsSubTab === "monitor"
+                            ? `bg-white shadow-sm ${isNotepadMonitor ? "text-purple-700" : "text-blue-700"}`
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <Activity className="h-3.5 w-3.5" /> Live Monitor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpsSubTab("analysis");
+                          if (activeMonitorExam && viewingExamAnalysis?.examCode !== activeMonitorExam.examCode) {
+                            void handleOpenAnalysis(activeMonitorExam, { stayOnCurrentTab: true });
+                          }
+                        }}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                          opsSubTab === "analysis"
+                            ? `bg-white shadow-sm ${isNotepadMonitor ? "text-purple-700" : "text-blue-700"}`
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <BarChart3 className="h-3.5 w-3.5" />
+                        {isNotepadMonitor ? "Compiler Eval & Analysis" : "Performance & Analysis"}
+                      </button>
+                    </div>
                   </div>
-                  <div className="w-full md:w-72 text-left">
-                    <Label className="text-xs font-bold text-slate-500 mb-1.5 block">Select Assessment Drive</Label>
+                  <div className="w-full md:w-80 text-left">
+                    <Label className="text-xs font-bold text-slate-500 mb-1.5 block">
+                      {isNotepadMonitor ? "Select NotePad Code Drive" : "Select Assessment Drive"}
+                    </Label>
                     <select
-                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      value={monitorExam?.examCode || ""}
+                      className={`w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 ${isNotepadMonitor ? "focus:ring-purple-500" : "focus:ring-blue-500"}`}
+                      value={activeMonitorExam?.examCode || ""}
                       onChange={(e) => {
                         const selectedCode = e.target.value;
-                        const matchedExam = exams.find(ex => ex.examCode === selectedCode);
+                        const matchedExam = monitorDrivesPool.find(ex => ex.examCode === selectedCode);
                         if (matchedExam) {
                           setMonitorExam(matchedExam);
                           setLoadingResults(true);
+                          void handleOpenAnalysis(matchedExam, { stayOnCurrentTab: true });
                         } else {
                           setMonitorExam(null);
+                          setResults([]);
+                          setViewingExamAnalysis(null);
+                          setSelectedExamCodeForAnalysis("");
+                          setAnalysisResults([]);
                         }
                       }}
                     >
-                      <option value="">-- Choose an Exam --</option>
-                      {exams.map((ex) => (
+                      <option value="">
+                        {isNotepadMonitor ? "-- Choose a NotePad Code Drive --" : "-- Choose an Assessment Exam --"}
+                      </option>
+                      {monitorDrivesPool.map((ex) => (
                         <option key={ex._id} value={ex.examCode}>
                           {ex.title} ({ex.examCode})
                         </option>
@@ -3714,7 +5532,7 @@ const AdminDashboard = () => {
                   </div>
                 </div>
 
-                {monitorExam && (
+                {activeMonitorExam && opsSubTab === "monitor" && (
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-4 border-t border-slate-100">
                     <div className="p-3 bg-slate-50 rounded-xl text-left">
                       <div className="text-[10px] uppercase font-bold text-slate-400">Total Registered</div>
@@ -3742,43 +5560,56 @@ const AdminDashboard = () => {
                 )}
               </div>
 
-              {/* Monitor Details Body */}
-              {!monitorExam ? (
+              {opsSubTab === "analysis" ? (
+                renderExamAnalysisPanel(isNotepadMonitor)
+              ) : !activeMonitorExam ? (
                 <div className="bg-white border border-slate-200 rounded-3xl p-12 text-center shadow-sm">
                   <Users className="mx-auto h-12 w-12 text-slate-300 mb-3" />
-                  <h3 className="font-bold text-slate-800 text-sm">No Assessment Selected</h3>
-                  <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">Choose an assessment drive from the dropdown in the header card above to begin tracking live student performance.</p>
+                  <h3 className="font-bold text-slate-800 text-sm">
+                    {isNotepadMonitor ? "No NotePad Code Drive Selected" : "No Assessment Selected"}
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
+                    {isNotepadMonitor
+                      ? "Choose a NotePad Code drive from the dropdown above to monitor live Set A–D sessions and proctor logs."
+                      : "Choose an assessment drive from the dropdown in the header card above to begin tracking live student performance."}
+                  </p>
                 </div>
               ) : (
                 <div className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-6">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="text-left">
-                      <h3 className="text-sm font-bold text-slate-900">Registered Candidates Status</h3>
-                      <p className="text-[11px] text-slate-400 mt-1 font-medium">Detailed logs of candidate test submissions and live telemetry tracking.</p>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {isNotepadMonitor ? "NotePad Code Candidates Status" : "Registered Candidates Status"}
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-1 font-medium">
+                        {isNotepadMonitor
+                          ? "Live tracking of NotePad Code set assignments, typing sessions, and proctoring logs."
+                          : "Detailed logs of candidate test submissions and live telemetry tracking."}
+                      </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={refreshingTab === "monitoring"}
-                        onClick={() => handleRefreshComponent("monitoring", fetchUpdates)}
+                        disabled={refreshingTab === activeTab}
+                        onClick={() => handleRefreshComponent(activeTab, fetchUpdates)}
                         className="h-9 px-3 text-xs font-bold border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center gap-1.5 shadow-sm"
                       >
-                        <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "monitoring" ? "animate-spin" : ""}`} /> Refresh Telemetry
+                        <RotateCcw className={`h-3.5 w-3.5 ${isNotepadMonitor ? "text-purple-600" : "text-blue-600"} ${refreshingTab === activeTab ? "animate-spin" : ""}`} /> Refresh Telemetry
                       </Button>
-                      {isPaperCodeType(monitorExam?.assessmentType) && results.length > 0 && (
+                      {isNotepadMonitor && results.length > 0 && (
                         <Button
                           size="sm"
                           disabled={actionLoadingMap["closeAllPapers"]}
                           className="bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold h-9 px-3 rounded-xl shadow-sm gap-1"
                           onClick={handleCloseAllCodingPapers}
                         >
-                          <Lock className="h-3.5 w-3.5" /> Close All Papers
+                          <Lock className="h-3.5 w-3.5" /> Close All Sessions
                         </Button>
                       )}
-                      {results.length > 0 && !isPaperCodeType(monitorExam?.assessmentType) && (
+                      {results.length > 0 && !isNotepadMonitor && (
                         <Button
-                          onClick={() => handleExportResults(monitorExam.examCode)}
+                          onClick={() => handleExportResults(activeMonitorExam.examCode)}
                           className="bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 h-9 text-xs font-semibold rounded-xl px-4 shadow-sm"
                         >
                           <Download className="h-4 w-4" /> Export Results Sheet
@@ -3793,7 +5624,11 @@ const AdminDashboard = () => {
                     ) : results.length === 0 ? (
                       <div className="text-center py-12 text-slate-400">
                         <AlertTriangle className="mx-auto h-8 w-8 text-amber-500 mb-2" />
-                        <p className="text-xs font-semibold">No candidates have accessed this assessment drive yet.</p>
+                        <p className="text-xs font-semibold">
+                          {isNotepadMonitor
+                            ? "No candidates have accessed this NotePad Code drive yet."
+                            : "No candidates have accessed this assessment drive yet."}
+                        </p>
                       </div>
                     ) : (
                       <div className="space-y-3">
@@ -3835,10 +5670,10 @@ const AdminDashboard = () => {
 
                                   {/* PROCTOR STATUS COLUMN */}
                                   <td className="px-4 py-3.5 text-center">
-                                    {isPaperCodeType(monitorExam?.assessmentType) ? (
+                                    {isNotepadMonitor ? (
                                       r.isActive ? (
-                                        <Badge className="bg-blue-50 text-blue-700 border border-blue-100 text-[10px] rounded font-bold uppercase py-0.5 px-2 animate-pulse">
-                                          {r.assignedSet ? `Viewing Paper (${r.assignedSet})` : "In Lobby"}
+                                        <Badge className="bg-purple-50 text-purple-700 border border-purple-200 text-[10px] rounded font-bold uppercase py-0.5 px-2 animate-pulse">
+                                          {r.assignedSet ? `NotePad Active (${r.assignedSet})` : "In Lobby"}
                                         </Badge>
                                       ) : r.terminated ? (
                                         <Badge className="bg-red-50 text-red-700 border border-red-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
@@ -3846,7 +5681,7 @@ const AdminDashboard = () => {
                                         </Badge>
                                       ) : (
                                         <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-100 text-[10px] rounded font-bold uppercase py-0.5 px-2">
-                                          Closed
+                                          Submitted
                                         </Badge>
                                       )
                                     ) : (
@@ -3880,14 +5715,14 @@ const AdminDashboard = () => {
                                   {/* ACTION COLUMN */}
                                   <td className="px-4 py-3.5 text-right">
                                     <div className="flex justify-end gap-1.5">
-                                      {isPaperCodeType(monitorExam?.assessmentType) && r.isActive && (
+                                      {isNotepadMonitor && r.isActive && (
                                         <Button
                                           size="sm"
                                           disabled={actionLoadingMap[`completeExam_${r.studentEmail}`]}
                                           className="h-7 px-2 text-[10px] gap-1 font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center shadow-sm"
-                                          onClick={() => handleCompleteCodingExam(monitorExam.examCode, r.studentEmail)}
+                                          onClick={() => handleCompleteCodingExam(activeMonitorExam.examCode, r.studentEmail)}
                                         >
-                                          Close Paper
+                                          Close Session
                                         </Button>
                                       )}
                                       {r.isActive && (
@@ -3896,7 +5731,7 @@ const AdminDashboard = () => {
                                           size="sm"
                                           disabled={actionLoadingMap[`terminate_${r.studentEmail}`]}
                                           className="h-7 px-2 text-[10px] gap-1 font-bold bg-red-600 hover:bg-red-750 text-white rounded-lg flex items-center shadow-sm disabled:opacity-50"
-                                          onClick={() => handleTerminateStudent(monitorExam.examCode, r.studentEmail)}
+                                          onClick={() => handleTerminateStudent(activeMonitorExam.examCode, r.studentEmail)}
                                         >
                                           {actionLoadingMap[`terminate_${r.studentEmail}`] ? (
                                             <>
@@ -3923,834 +5758,8 @@ const AdminDashboard = () => {
                 </div>
               )}
             </div>
-          ) : activeTab === "questions" ? (
-            /* ======================================= */
-            /* 📂 INLINE QUESTION BANK EDITOR PANEL */
-            /* ======================================= */
-            <div className="space-y-4">
-              <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm text-left">
-                <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <label className="text-xs font-bold text-slate-500 block mb-1.5">Choose Assessment Exam</label>
-                    <select
-                      value={selectedExamCodeForQuestions}
-                      onChange={(e) => {
-                        const code = e.target.value;
-                        setSelectedExamCodeForQuestions(code);
-                        const selected = exams.find(ex => ex.examCode === code);
-                        if (selected) {
-                          setManagingExamQuestions(selected);
-                          setEditingQuestionIndex(null);
-                          ensureFullExam(selected).then((full) => {
-                            if (full) setManagingExamQuestions(full);
-                          });
-                        } else {
-                          setManagingExamQuestions(null);
-                        }
-                      }}
-                      className="w-full min-w-[280px] max-w-md h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <option value="">-- Select an Assessment Exam --</option>
-                      {exams.map((ex) => (
-                        <option key={ex._id} value={ex.examCode}>
-                          {ex.title} ({ex.examCode})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={refreshingTab === "questions"}
-                    onClick={() => handleRefreshComponent("questions")}
-                    className="h-10 text-xs font-bold border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center gap-1.5 shadow-sm self-start sm:self-end"
-                  >
-                    <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "questions" ? "animate-spin" : ""}`} /> Refresh Question Banks
-                  </Button>
-                </div>
-              </div>
-
-              {managingExamQuestions ? (
-                <div className="p-6 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
-                  <div className="border-b border-slate-100 pb-3 mb-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-left">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-base font-black text-slate-900">
-                          Question Bank: {managingExamQuestions.title} ({managingExamQuestions.examCode})
-                        </h2>
-                        {isPaperCodeType(managingExamQuestions.assessmentType) ? (
-                          <span className="bg-purple-100 text-purple-800 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-purple-200 uppercase">
-                            Paper Code (Multi-Set)
-                          </span>
-                        ) : (
-                          <span className="bg-blue-100 text-blue-800 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-blue-200 uppercase">
-                            Standard MCQ Assessment
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-400 font-semibold mt-0.5">
-                        {isPaperCodeType(managingExamQuestions.assessmentType)
-                          ? "Preview and inspect question paper sets (Set A, B, C, D), Google Drive PDF documents, and problem statements."
-                          : "Manage individual questions, types, options, correct answers, and marks scoring."}
-                      </p>
-                    </div>
-
-                    {!isPaperCodeType(managingExamQuestions.assessmentType) && editingQuestionIndex === null && (
-                      <Button
-                        onClick={handleStartAddQuestion}
-                        className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs h-9 px-3 rounded-lg flex items-center gap-1 self-start md:self-center shrink-0"
-                      >
-                        <Plus className="h-4 w-4" /> Add Question
-                      </Button>
-                    )}
-
-                    {isPaperCodeType(managingExamQuestions.assessmentType) && (
-                      <Button
-                        onClick={() => handleOpenEdit(managingExamQuestions)}
-                        className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs h-9 px-3.5 rounded-xl flex items-center gap-1.5 self-start md:self-center shrink-0 shadow"
-                      >
-                        <FileText className="h-4 w-4" /> Edit Paper Sets
-                      </Button>
-                    )}
-                  </div>
-
-                  {isPaperCodeType(managingExamQuestions.assessmentType) ? (
-                    /* ==================================================== */
-                    /* 📜 CODING HYBRID QUESTION SETS PREVIEW & INSPECTOR */
-                    /* ==================================================== */
-                    <div className="space-y-6 text-left">
-                      {(!managingExamQuestions.questionSets || managingExamQuestions.questionSets.length === 0) ? (
-                        <div className="text-center py-16 text-slate-400 bg-slate-50 rounded-2xl border border-slate-200 text-xs font-semibold">
-                          <AlertTriangle className="mx-auto h-8 w-8 text-amber-500 mb-2" />
-                          No question sets configured for this coding assessment yet.
-                        </div>
-                      ) : (
-                        <div>
-                          {/* SET SELECTION TABS */}
-                          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 mb-4">
-                            {managingExamQuestions.questionSets.map((qs: any, sIdx: number) => {
-                              const isSelected = selectedSetPreviewIndex === sIdx;
-                              return (
-                                <button
-                                  key={qs.setName || sIdx}
-                                  onClick={() => setSelectedSetPreviewIndex(sIdx)}
-                                  className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 ${
-                                    isSelected
-                                      ? "bg-purple-600 text-white shadow-md shadow-purple-500/25 scale-[1.02]"
-                                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 border border-slate-200"
-                                  }`}
-                                >
-                                  <Layers className="h-3.5 w-3.5" />
-                                  {qs.setName || `Set ${String.fromCharCode(65 + sIdx)}`}
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {/* SELECTED SET PREVIEW CONTAINER */}
-                          {(() => {
-                            const currentSet = managingExamQuestions.questionSets[selectedSetPreviewIndex] || managingExamQuestions.questionSets[0];
-                            if (!currentSet) return null;
-
-                            return (
-                              <div className="space-y-4">
-                                {/* SET METRICS BANNER */}
-                                <div className="p-4 bg-slate-900 text-white rounded-2xl border border-slate-800 flex flex-wrap items-center justify-between gap-3 shadow">
-                                  <div className="flex items-center gap-3">
-                                    <span className="bg-purple-600 text-white px-3 py-1 rounded-lg text-xs font-black uppercase tracking-wider">
-                                      {currentSet.setName || `Set ${String.fromCharCode(65 + selectedSetPreviewIndex)}`}
-                                    </span>
-                                    <div>
-                                      <h3 className="text-sm font-bold text-white">Official Question Paper Document</h3>
-                                      <p className="text-[10px] text-slate-400">Assigned candidate paper set</p>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center gap-2 text-xs font-bold">
-                                    <span className="bg-slate-800 text-purple-300 px-3 py-1 rounded-lg border border-purple-500/30">
-                                      Written Test Paper Only
-                                    </span>
-                                    <span className="bg-emerald-950 text-emerald-400 px-3 py-1 rounded-lg border border-emerald-800 font-black">
-                                      Timer / Admin Controlled
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {/* GOOGLE DRIVE EMBEDDED PDF PREVIEW */}
-                                {currentSet.driveUrl ? (
-                                  <div className="space-y-2">
-                                    <div className="flex items-center justify-between text-xs font-bold text-slate-500">
-                                      <span className="flex items-center gap-1.5 text-purple-700 font-extrabold">
-                                        <FileText className="h-4 w-4" /> Live PDF Question Paper Preview ({currentSet.setName})
-                                      </span>
-                                      <a
-                                        href={currentSet.driveUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-blue-600 hover:underline text-[11px] font-semibold"
-                                      >
-                                        Open in Google Drive ↗
-                                      </a>
-                                    </div>
-
-                                    <div className="w-full h-[650px] rounded-2xl border border-slate-300 bg-slate-950 overflow-hidden shadow-inner relative">
-                                      <iframe
-                                        src={getGoogleDriveEmbedUrl(currentSet.driveUrl)}
-                                        className="w-full h-full border-0"
-                                        title={`Question Paper ${currentSet.setName}`}
-                                        allow="autoplay"
-                                      />
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="p-12 text-center text-slate-400 bg-amber-50/50 border border-amber-200 rounded-2xl space-y-2">
-                                    <AlertTriangle className="mx-auto h-8 w-8 text-amber-500" />
-                                    <p className="text-xs font-bold text-amber-800">No Google Drive PDF URL attached for {currentSet.setName}.</p>
-                                    <p className="text-[11px] text-amber-600">Click "Edit Paper Sets" above to attach the official PDF question paper link for candidates.</p>
-                                  </div>
-                                )}
-
-                                {/* PROBLEMS / INSTRUCTIONS PREVIEW */}
-                                {(currentSet.problemStatement || (currentSet.problems && currentSet.problems.length > 0)) && (
-                                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Problem Statement & Instructions</h4>
-                                    {currentSet.problemStatement && (
-                                      <div className="text-xs text-slate-700 bg-white p-3 rounded-xl border border-slate-200 whitespace-pre-wrap font-mono">
-                                        {currentSet.problemStatement}
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      )}
-                    </div>
-                  ) : editingQuestionIndex !== null ? (
-                    <div className="space-y-4 pt-2 text-left text-xs font-bold text-slate-700">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-1.5">
-                          <Label className="text-xs font-bold text-slate-500">Question Type</Label>
-                          <select
-                            value={qEditorType}
-                            onChange={(e) => setQEditorType(e.target.value)}
-                            className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 focus:outline-none"
-                          >
-                            <option value="MCQ">MCQ (Single Correct)</option>
-                            <option value="MSQ">MSQ (Multiple Selection)</option>
-                            <option value="FIB">Fill in the Blanks</option>
-                            <option value="NUM">Numerical Answer</option>
-                            <option value="DES">Descriptive / Essay</option>
-                          </select>
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-xs font-bold text-slate-500">Section Name</Label>
-                          <Input value={qEditorSection} onChange={(e) => setQEditorSection(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                        </div>
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label className="text-xs font-bold text-slate-500">Question Text</Label>
-                        <textarea value={qEditorQuestion} onChange={(e) => setQEditorQuestion(e.target.value)} className="w-full min-h-[60px] p-2 text-sm border border-slate-200 rounded-xl bg-slate-50 font-medium text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500" />
-                      </div>
-                      {["MCQ", "MSQ"].includes(qEditorType) && (
-                        <div className="p-3 bg-slate-50 border rounded-xl grid grid-cols-2 gap-2">
-                          <div>
-                            <Label className="text-[10px] text-slate-400">Option A</Label>
-                            <Input value={qEditorOptA} onChange={(e) => setQEditorOptA(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                          </div>
-                          <div>
-                            <Label className="text-[10px] text-slate-400">Option B</Label>
-                            <Input value={qEditorOptB} onChange={(e) => setQEditorOptB(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                          </div>
-                          <div>
-                            <Label className="text-[10px] text-slate-400">Option C</Label>
-                            <Input value={qEditorOptC} onChange={(e) => setQEditorOptC(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                          </div>
-                          <div>
-                            <Label className="text-[10px] text-slate-400">Option D</Label>
-                            <Input value={qEditorOptD} onChange={(e) => setQEditorOptD(e.target.value)} className="bg-white border-slate-200 text-xs h-9 font-medium text-slate-800" />
-                          </div>
-                        </div>
-                      )}
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="md:col-span-2">
-                          <Label className="text-xs font-bold text-slate-500">Correct Answer</Label>
-                          <Input value={qEditorCorrectAnswer} onChange={(e) => setQEditorCorrectAnswer(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10 font-bold text-slate-800" />
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <Label className="text-xs font-bold text-slate-500">Marks</Label>
-                            <Input type="number" value={qEditorMarks} onChange={(e) => setQEditorMarks(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                          </div>
-                          <div>
-                            <Label className="text-xs font-bold text-slate-500">Neg Marks</Label>
-                            <Input type="number" step="0.01" value={qEditorNegMarks} onChange={(e) => setQEditorNegMarks(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                          </div>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <Label className="text-xs font-bold text-slate-500">Code Snippet (Optional)</Label>
-                          <textarea value={qEditorCodeSnippet} onChange={(e) => setQEditorCodeSnippet(e.target.value)} className="w-full min-h-[40px] p-2 text-xs font-mono border rounded-xl bg-slate-900 text-green-400" />
-                        </div>
-                        <div>
-                          <Label className="text-xs font-bold text-slate-500">Image URL (Optional)</Label>
-                          <Input value={qEditorImageUrl} onChange={(e) => setQEditorImageUrl(e.target.value)} className="bg-slate-50 border-slate-200 text-sm h-10" />
-                        </div>
-                      </div>
-                      <div className="flex gap-2 justify-end pt-2">
-                        <Button variant="outline" onClick={() => setEditingQuestionIndex(null)} className="h-10 text-xs font-bold px-4 border rounded-xl">Cancel</Button>
-                        <Button onClick={handleSaveQuestion} disabled={updating} className="bg-blue-600 text-white font-bold h-10 text-xs px-6 rounded-xl">Save</Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-4 pt-2 text-left">
-                      {(!managingExamQuestions.questions || managingExamQuestions.questions.length === 0) ? (
-                        <div className="text-center py-12 text-slate-400 text-sm">No questions in this exam.</div>
-                      ) : (
-                        <div className="space-y-3">
-                          {managingExamQuestions.questions.map((q: any, idx: number) => {
-                            const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
-                            return (
-                              <div key={q._id || idx} className="p-4 border rounded-xl bg-slate-50/20 hover:border-slate-300 transition-colors relative">
-                                <div className="flex items-center gap-2 mb-2">
-                                  <span className="text-[10px] bg-slate-200 text-slate-700 font-bold px-2 py-0.5 rounded">Q{idx + 1}</span>
-                                  <span className="text-[10px] bg-blue-150 text-blue-800 font-extrabold px-2 py-0.5 rounded uppercase">Section: {q.section || "General"}</span>
-                                  <span className="text-[10px] bg-emerald-100 text-emerald-800 font-extrabold px-2 py-0.5 rounded uppercase">{qType}</span>
-                                  {q.isGraceAwarded && (
-                                    <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-250 font-extrabold px-2 py-0.5 rounded animate-pulse">
-                                      Grace Awarded
-                                    </span>
-                                  )}
-                                  <span className="text-[10px] text-slate-400 font-bold ml-auto">Marks: {q.marks || 1}</span>
-                                </div>
-                                <div className="text-slate-800 font-bold text-xs mb-3 pr-24">{q.question}</div>
-                                {["MCQ", "MSQ"].includes(qType) && q.options && (
-                                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-500 mb-3 bg-white p-2 rounded border">
-                                    <div><strong>A.</strong> {q.options.A}</div>
-                                    <div><strong>B.</strong> {q.options.B}</div>
-                                    <div><strong>C.</strong> {q.options.C}</div>
-                                    <div><strong>D.</strong> {q.options.D}</div>
-                                  </div>
-                                )}
-                                <div className="text-[11px] font-bold text-slate-500">Correct Answer: <span className="text-blue-600 font-black">{q.correctAnswer}</span></div>
-                                <div className="absolute right-4 bottom-4 inline-flex gap-1">
-                                  {q.isGraceAwarded ? (
-                                    <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100" onClick={() => handleToggleGraceMarks(idx, q, false)}>
-                                      Revoke Grace
-                                    </Button>
-                                  ) : (
-                                    <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-slate-500 hover:bg-slate-50" onClick={() => handleToggleGraceMarks(idx, q, true)}>
-                                      Award Grace
-                                    </Button>
-                                  )}
-                                  <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-amber-600" onClick={() => handleStartEditQuestion(idx, q)}>Edit</Button>
-                                  <Button variant="outline" size="sm" className="h-7 text-[10px] font-bold text-red-650" onClick={() => handleDeleteQuestion(idx)}>Delete</Button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-center py-24 text-slate-400 bg-white border border-slate-200 rounded-2xl shadow-sm text-xs font-semibold">
-                  Please select an assessment exam from the dropdown list to manage its question pool.
-                </div>
-              )}
-            </div>
-          ) : activeTab === "analysis" ? (
-            /* ======================================= */
-            /* 📊 INLINE EXAM PERFORMANCE ANALYSIS PANEL */
-            /* ======================================= */
-            <div className="space-y-4">
-              <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
-                <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
-                  <div className="text-left">
-                    <label className="text-xs font-bold text-slate-500 block mb-1.5">Choose Assessment Exam</label>
-                    <select
-                      value={selectedExamCodeForAnalysis}
-                      onChange={(e) => {
-                        const code = e.target.value;
-                        setSelectedExamCodeForAnalysis(code);
-                        const selected = exams.find(ex => ex.examCode === code);
-                        if (selected) {
-                          handleOpenAnalysis(selected);
-                        } else {
-                          setViewingExamAnalysis(null);
-                          setAnalysisResults([]);
-                        }
-                      }}
-                      className="w-full min-w-[320px] h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <option value="">-- Select an Assessment Exam --</option>
-                      {exams.map((ex) => (
-                        <option key={ex._id} value={ex.examCode}>
-                          {ex.title} ({ex.examCode})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={refreshingTab === "analysis"}
-                      onClick={() => handleRefreshComponent("analysis", async () => {
-                        await fetchExams(true);
-                        if (viewingExamAnalysis) await handleOpenAnalysis(viewingExamAnalysis);
-                      })}
-                      className="h-10 text-xs font-bold border-slate-200 text-slate-700 bg-slate-50 hover:bg-slate-100 rounded-xl flex items-center gap-1.5 shadow-sm"
-                    >
-                      <RotateCcw className={`h-3.5 w-3.5 text-blue-600 ${refreshingTab === "analysis" ? "animate-spin" : ""}`} /> Refresh Analysis
-                    </Button>
-
-                    {viewingExamAnalysis && analysisResults.length > 0 && (
-                      <>
-                        <Button
-                          onClick={handleExportToExcel}
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs h-10 px-4 rounded-xl flex items-center gap-1.5 shadow"
-                        >
-                          <Download className="h-4 w-4" /> Export Performance Report
-                        </Button>
-                        <Button
-                          onClick={() => handleManualSendAllEmails(selectedExamCodeForAnalysis)}
-                          className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs h-10 px-4 rounded-xl flex items-center gap-1.5 shadow"
-                        >
-                          <Mail className="h-4 w-4" /> Email All Scorecards
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {viewingExamAnalysis ? (
-                loadingAnalysis ? (
-                  <AnalysisSkeleton />
-                ) : !analysisResults.length ? (
-                  <div className="text-center py-24 text-slate-400 bg-white border rounded-2xl shadow-sm text-xs">
-                    <AlertTriangle className="mx-auto h-8 w-8 text-amber-500 mb-2" />
-                    <p className="font-semibold">No participants have submitted responses for this assessment yet.</p>
-                  </div>
-                ) : (
-                  <div className="space-y-6">
-                    {/* OVERVIEW SCORECARDS */}
-                    {isPaperCodeType(viewingExamAnalysis.assessmentType) ? (
-                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
-                          <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
-                          <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
-                        </div>
-                        <div className="p-4 bg-white border border-purple-200 rounded-2xl shadow-sm border-l-4 border-l-purple-500">
-                          <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Manual Correction Progress</div>
-                          <div className="text-2xl font-black text-purple-800 mt-1">
-                            {analysisResults.filter((r) => Boolean(r.manuallyCorrected) || Number(r.totalMarks) > 0).length} / {analysisResults.length}
-                          </div>
-                        </div>
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
-                          <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score (Graded)</div>
-                          <div className="text-2xl font-black text-indigo-600 mt-1">
-                            {analysisStats?.totalMarks ? `${analysisStats.avgScore} / ${analysisStats.totalMarks}` : "Pending"}
-                          </div>
-                        </div>
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
-                          <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score (Graded)</div>
-                          <div className="text-2xl font-black text-emerald-600 mt-1">
-                            {analysisStats?.totalMarks ? `${analysisStats.highestScore} / ${analysisStats.totalMarks}` : "Pending"}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-left">
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm">
-                          <div className="text-[10px] uppercase font-bold text-slate-400">Total Participants</div>
-                          <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
-                        </div>
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-indigo-500">
-                          <div className="text-[10px] uppercase font-bold text-indigo-400 font-extrabold">Average Score</div>
-                          <div className="text-2xl font-black text-indigo-600 mt-1">{analysisStats?.avgScore} / {analysisStats?.totalMarks}</div>
-                        </div>
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-emerald-500">
-                          <div className="text-[10px] uppercase font-bold text-emerald-400 font-extrabold">Highest Score</div>
-                          <div className="text-2xl font-black text-emerald-600 mt-1">{analysisStats?.highestScore} / {analysisStats?.totalMarks}</div>
-                        </div>
-                        <div className="p-4 bg-white border border-slate-200 rounded-2xl shadow-sm border-l-4 border-l-amber-500">
-                          <div className="text-[10px] uppercase font-bold text-amber-400 font-extrabold">Pass Rate (&ge;50%)</div>
-                          <div className="text-2xl font-black text-amber-600 mt-1">
-                            {((analysisResults.filter(r => (r.score || 0) >= (analysisStats?.totalMarks || 0) * 0.5).length / analysisResults.length) * 100).toFixed(0)}%
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* TABULAR MARKS REPORT & BATCH MATRIX */}
-                    <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 text-left">
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                        <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-xl">
-                          <button
-                            onClick={() => setAnalysisSubTab("scorecard")}
-                            type="button"
-                            className={`px-3 py-1.5 text-[10px] font-extrabold uppercase rounded-lg transition-all ${
-                              analysisSubTab === "scorecard"
-                                ? "bg-white text-blue-600 shadow-sm"
-                                : "text-slate-500 hover:text-slate-800"
-                            }`}
-                          >
-                            Scorecard Report
-                          </button>
-                          <button
-                            onClick={() => setAnalysisSubTab("matrix")}
-                            type="button"
-                            className={`px-3 py-1.5 text-[10px] font-extrabold uppercase rounded-lg transition-all ${
-                              analysisSubTab === "matrix"
-                                ? "bg-white text-blue-600 shadow-sm"
-                                : "text-slate-500 hover:text-slate-800"
-                            }`}
-                          >
-                            Batch Response Matrix
-                          </button>
-                        </div>
-
-                        {analysisSubTab === "scorecard" && (
-                          <div className="flex items-center gap-2">
-                            <div className="relative w-64">
-                              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-                              <Input
-                                placeholder="Search student by name or email..."
-                                value={scorecardSearchQuery}
-                                onChange={(e) => setScorecardSearchQuery(e.target.value)}
-                                className="pl-8 h-9 text-xs rounded-xl border-slate-200 bg-slate-50/50 focus-visible:ring-blue-500 w-full"
-                              />
-                            </div>
-                            <select
-                              value={scorecardStatusFilter}
-                              onChange={(e) => setScorecardStatusFilter(e.target.value)}
-                              className="h-9 text-xs rounded-xl border border-slate-200 bg-white px-2.5 font-semibold text-slate-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                            >
-                              <option value="all">All Candidates</option>
-                              <option value="completed">Completed (Normal)</option>
-                              <option value="terminated">Terminated</option>
-                              <option value="suspicious">Suspicious Proctors</option>
-                            </select>
-                          </div>
-                        )}
-                      </div>
-
-                      {analysisSubTab === "scorecard" ? (
-                        <div className="overflow-x-auto border border-slate-100 rounded-xl max-h-[300px] overflow-y-auto">
-                          <table className="w-full text-slate-700 text-[11px] text-left">
-                            <thead>
-                              <tr className="bg-slate-50 border-b text-slate-400 font-bold uppercase text-[9px] tracking-wider sticky top-0 z-10">
-                                <th className="px-4 py-3">Name</th>
-                                <th className="px-4 py-3">Roll Number</th>
-                                <th className="px-4 py-3">Email</th>
-                                <th className="px-4 py-3 text-center">
-                                  {isPaperCodeType(viewingExamAnalysis.assessmentType) ? "Set & Manual Marks" : "Score"}
-                                </th>
-                                <th className="px-4 py-3 text-center">Behavior Logs (Tab/Face/Noise/FS/Net)</th>
-                                <th className="px-4 py-3 text-center">Proctor Status</th>
-                                <th className="px-4 py-3 text-center">Mail Delivery</th>
-                                <th className="px-4 py-3 text-right">Actions</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {analysisResults
-                                .filter((r) => {
-                                  const cleanSearch = scorecardSearchQuery.toLowerCase().trim();
-                                  const matchesSearch =
-                                    r.studentName.toLowerCase().includes(cleanSearch) ||
-                                    r.studentEmail.toLowerCase().includes(cleanSearch) ||
-                                    (r.studentRollNumber || "").toLowerCase().includes(cleanSearch);
-                                  
-                                  if (scorecardStatusFilter === "all") return matchesSearch;
-                                  if (scorecardStatusFilter === "completed") return matchesSearch && !r.terminated && (r.tabSwitchCount || 0) <= 3 && (r.faceWarningCount || 0) <= 5;
-                                  if (scorecardStatusFilter === "terminated") return matchesSearch && r.terminated;
-                                  if (scorecardStatusFilter === "suspicious") return matchesSearch && ((r.tabSwitchCount || 0) > 3 || (r.faceWarningCount || 0) > 5 || (r.noiseWarningCount || 0) > 3 || (r.fullScreenExitCount || 0) > 3);
-                                  return matchesSearch;
-                                })
-                                .map((r, i) => (
-                                  <tr key={i} className="hover:bg-slate-50">
-                                    <td className="px-4 py-2.5 font-bold text-slate-800">{r.studentName}</td>
-                                    <td className="px-4 py-2.5 font-semibold text-slate-650 uppercase tracking-wider">{r.studentRollNumber || "N/A"}</td>
-                                    <td className="px-4 py-2.5 font-mono text-slate-400">{r.studentEmail}</td>
-                                    <td className="px-4 py-2.5 text-center font-black text-indigo-600">
-                                      {isPaperCodeType(viewingExamAnalysis.assessmentType) ? (
-                                        <div className="flex flex-col items-center gap-0.5">
-                                          <span className="text-[10px] font-bold text-purple-700">{r.assignedSet || "Assigned"}</span>
-                                          {r.manuallyCorrected || Number(r.totalMarks) > 0 ? (
-                                            <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black px-2 py-0">
-                                              {r.score || 0} / {r.totalMarks} Marks
-                                            </Badge>
-                                          ) : (
-                                            <Badge className="bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold px-2 py-0">
-                                              Pending Correction
-                                            </Badge>
-                                          )}
-                                        </div>
-                                      ) : (
-                                        `${r.score} / ${analysisStats?.totalMarks}`
-                                      )}
-                                    </td>
-                                    <td className="px-4 py-2.5 text-center font-semibold text-slate-550 text-[10px]">
-                                       Tab: <span className={r.tabSwitchCount > 0 ? "text-amber-600" : ""}>{r.tabSwitchCount || 0}</span> | Face: <span className={r.faceWarningCount > 0 ? "text-amber-650" : ""}>{r.faceWarningCount || 0}</span> | Noise: <span className={r.noiseWarningCount > 0 ? "text-amber-650" : ""}>{r.noiseWarningCount || 0}</span> | FS: <span className={r.fullScreenExitCount > 0 ? "text-amber-650" : ""}>{r.fullScreenExitCount || 0}</span> | Net: <span className={r.internetIssueCount > 0 ? "text-amber-650" : ""}>{r.internetIssueCount || 0}</span>
-                                     </td>
-                                    <td className="px-4 py-2.5 text-center">
-                                      {r.terminated ? (
-                                        <Badge className="bg-red-50 text-red-700 border border-red-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5">Terminated</Badge>
-                                      ) : r.tabSwitchCount > 3 || r.faceWarningCount > 5 ? (
-                                        <Badge className="bg-amber-50 text-amber-700 border border-amber-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 animate-bounce">Suspicious</Badge>
-                                      ) : (
-                                        <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5">Completed</Badge>
-                                      )}
-                                    </td>
-                                    <td className="px-4 py-2.5 text-center">
-                                      {r.isEmailed ? (
-                                        <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
-                                          <Mail className="h-2.5 w-2.5 text-emerald-650" /> Sent
-                                        </Badge>
-                                      ) : (
-                                        <Badge className="bg-slate-50 text-slate-500 border border-slate-150 text-[9px] font-bold uppercase rounded py-0.5 px-1.5 flex items-center gap-1 justify-center w-fit mx-auto">
-                                          <Mail className="h-2.5 w-2.5 text-slate-400" /> Pending
-                                        </Badge>
-                                      )}
-                                    </td>
-                                    <td className="px-4 py-2.5 text-right">
-                                      <div className="flex gap-1.5 justify-end">
-                                        {isPaperCodeType(viewingExamAnalysis.assessmentType) && (
-                                          <Button
-                                            variant="outline"
-                                            size="sm"
-                                            className="h-7 px-2 text-[10px] gap-1 font-bold border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 rounded-lg flex items-center shadow-sm"
-                                            onClick={() => handleEnterManualPaperMarks(selectedExamCodeForAnalysis, r)}
-                                          >
-                                            <Edit2 className="h-3 w-3" /> {r.manuallyCorrected || Number(r.totalMarks) > 0 ? "Edit Marks" : "Enter Marks"}
-                                          </Button>
-                                        )}
-                                        {r.isActive && !r.terminated && (
-                                          <Button
-                                            variant="destructive"
-                                            size="sm"
-                                            disabled={actionLoadingMap[`terminate_${r.studentEmail}`]}
-                                            className="h-7 px-2 text-[10px] gap-1 font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg flex items-center shadow-sm"
-                                            onClick={() => handleTerminateStudent(selectedExamCodeForAnalysis, r.studentEmail)}
-                                          >
-                                            <AlertTriangle className="h-3 w-3" /> Terminate
-                                          </Button>
-                                        )}
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-blue-600 hover:bg-slate-50 hover:text-slate-800 rounded-lg flex items-center shadow-sm"
-                                          onClick={() => setViewingStudentResult(r)}
-                                        >
-                                          <Eye className="h-3 w-3" /> View Answers
-                                        </Button>
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-emerald-600 hover:bg-slate-50 rounded-lg flex items-center shadow-sm"
-                                          onClick={() => handleManualSendEmail(selectedExamCodeForAnalysis, r.studentEmail)}
-                                        >
-                                          <Mail className="h-3 w-3" /> Send Mail
-                                        </Button>
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          className="h-7 px-2 text-[10px] gap-1 font-bold border-slate-200 text-amber-600 hover:bg-amber-50 rounded-lg flex items-center shadow-sm"
-                                          onClick={() => handleResetAttempt(selectedExamCodeForAnalysis, r.studentEmail, r.studentName)}
-                                        >
-                                          <RotateCcw className="h-3 w-3" /> Re-Attempt
-                                        </Button>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          <p className="text-[10px] text-slate-400 font-semibold">Horizontal grid displays every student's answer and time spent inline (Green = Correct, Red = Incorrect, Gray = Unanswered).</p>
-                          <div className="overflow-x-auto border border-slate-150 rounded-xl max-h-[400px] overflow-y-auto">
-                            <table className="w-full border-collapse text-left text-[11px] font-sans">
-                              <thead>
-                                <tr className="bg-slate-50 border-b border-slate-200 sticky top-0 z-10">
-                                  <th className="px-4 py-2.5 font-bold text-slate-700 sticky left-0 bg-slate-50 z-20 shadow-[2px_0_5px_rgba(0,0,0,0.05)] border-r border-slate-200">Candidate Name</th>
-                                  <th className="px-3 py-2.5 font-bold text-slate-700 text-center border-r border-slate-200">Score</th>
-                                  {viewingExamAnalysis.questions.map((q: any, qi: number) => {
-                                    const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
-                                    return (
-                                      <th
-                                        key={q._id || qi}
-                                        title={`${q.question}\n\nCorrect Key: ${q.correctAnswer}`}
-                                        className="px-3 py-2.5 font-extrabold text-slate-700 text-center min-w-[120px] cursor-help border-r border-slate-200 hover:bg-slate-100 transition-colors"
-                                      >
-                                        Q{qi + 1} <span className="text-[8px] bg-slate-200 text-slate-500 px-1 py-0.5 rounded ml-0.5">{qType}</span>
-                                      </th>
-                                    );
-                                  })}
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-150">
-                                {analysisResults.map((r, ri) => (
-                                  <tr key={ri} className="hover:bg-slate-50/50">
-                                    <td className="px-4 py-2.5 font-extrabold text-slate-900 sticky left-0 bg-white group-hover:bg-slate-50/50 z-10 shadow-[2px_0_5px_rgba(0,0,0,0.05)] border-r border-slate-250">
-                                      <div>{r.studentName}</div>
-                                      <div className="text-[9px] font-normal text-slate-400">{r.studentEmail}</div>
-                                    </td>
-                                    <td className="px-3 py-2.5 text-center font-black text-blue-600 border-r border-slate-200 bg-slate-50/10">
-                                      {r.score}
-                                    </td>
-                                    {viewingExamAnalysis.questions.map((q: any) => {
-                                      const ans = r.answers?.find((a: any) => String(a.questionId) === String(q._id));
-                                      const selected = ans ? (ans.selectedOption || "").trim() : "";
-                                      const cleanCorrect = (q.correctAnswer || "").trim();
-                                      const qType = q.questionType || (q.isMultipleCorrect ? "MSQ" : "MCQ");
-                                      const time = ans ? ans.timeSpent || 0 : 0;
-
-                                      let isCorrect = false;
-                                      let isAnswered = selected !== "";
-
-                                      if (isAnswered) {
-                                        if (qType === "MCQ") {
-                                          const sel = selected.split(",").map((s: string) => s.trim().toUpperCase());
-                                          const cor = cleanCorrect.split(",").map((c: string) => c.trim().toUpperCase());
-                                          isCorrect = sel.length === 1 && sel[0] === cor[0];
-                                        } else if (qType === "MSQ") {
-                                          const sel = selected.split(",").map((s: string) => s.trim().toUpperCase());
-                                          const cor = cleanCorrect.split(",").map((c: string) => c.trim().toUpperCase());
-                                          const hasIncorrect = sel.some((s: string) => !cor.includes(s));
-                                          isCorrect = !hasIncorrect && sel.length === cor.length;
-                                        } else if (qType === "FIB") {
-                                          const alts = cleanCorrect.split(/[|/,]/).map((a: string) => a.toLowerCase().trim().replace(/\s+/g, " "));
-                                          const stud = selected.toLowerCase().trim().replace(/\s+/g, " ");
-                                          isCorrect = alts.some((a: string) => stud === a) || stud === cleanCorrect.toLowerCase().trim().replace(/\s+/g, " ");
-                                        } else if (qType === "NUM") {
-                                          const sFloat = parseFloat(selected.replace(/\s+/g, ""));
-                                          const cFloat = parseFloat(cleanCorrect.replace(/\s+/g, ""));
-                                          isCorrect = !isNaN(sFloat) && !isNaN(cFloat) && sFloat === cFloat;
-                                        } else if (qType === "DES") {
-                                          const stud = selected.toLowerCase().trim().replace(/\s+/g, " ");
-                                          const cor = cleanCorrect.toLowerCase().trim().replace(/\s+/g, " ");
-                                          isCorrect = stud.includes(cor);
-                                        }
-                                      }
-
-                                      let cellBg = "bg-slate-50 text-slate-400 border-r border-slate-150";
-                                      let formattedVal = "(Blank)";
-
-                                      if (isAnswered) {
-                                        cellBg = isCorrect 
-                                          ? "bg-emerald-50 text-emerald-950 font-bold border-r border-emerald-150/50" 
-                                          : "bg-red-50/70 text-red-950 border-r border-red-150/40";
-                                        
-                                        if (["MCQ", "MSQ"].includes(qType) && q.options) {
-                                          formattedVal = selected;
-                                        } else {
-                                          formattedVal = selected.length > 20 ? selected.substring(0, 18) + "..." : selected;
-                                        }
-                                      }
-
-                                      return (
-                                        <td
-                                          key={q._id}
-                                          className={`px-3 py-2 text-center align-middle font-mono ${cellBg}`}
-                                          title={`Candidate Choice: ${selected || "(Unanswered)"}\nCorrect Answer: ${cleanCorrect}\nTime spent: ${time}s`}
-                                        >
-                                          <div className="flex flex-col items-center justify-center gap-0.5">
-                                            <span className="text-[10px] leading-none">{formattedVal}</span>
-                                            <span className="text-[8px] opacity-60 font-semibold leading-none">{time}s</span>
-                                          </div>
-                                        </td>
-                                      );
-                                    })}
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* QUESTION-WISE ANALYSIS AND DIFFICULTY */}
-                    <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 text-left">
-                      <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider">Question-Wise Performance Breakdown</h3>
-                      <div className="grid grid-cols-1 gap-3.5">
-                        {analysisStats?.questionStats.map((qs, i) => (
-                          <div key={qs._id || i} className="p-4 border border-slate-150 rounded-xl bg-slate-50/20 space-y-2 hover:border-indigo-200 hover:shadow-sm transition-all">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-[10px] bg-slate-200 text-slate-700 font-extrabold px-2 py-0.5 rounded font-mono">Q{i + 1}</span>
-                              <span className="text-[10px] bg-blue-50 text-blue-700 border border-blue-100 font-extrabold px-2 py-0.5 rounded uppercase">{qs.section}</span>
-                              <span className="text-[10px] text-slate-400 font-bold font-mono uppercase">{qs.questionType}</span>
-                              
-                              <Badge className={`${qs.difficultyColor} border text-[9px] font-extrabold uppercase rounded-full py-0.5 px-2 ml-1`}>
-                                {qs.difficulty}
-                              </Badge>
-
-                              <div className="ml-auto inline-flex items-center gap-3 text-[10px] font-bold text-slate-400">
-                                <span>Marks: {qs.marks}</span>
-                                <span>Avg Time: <strong className="text-slate-700 font-extrabold">{qs.avgTimeSpent}s</strong></span>
-                              </div>
-                            </div>
-
-                            <div className="text-slate-800 font-bold text-xs leading-normal">{qs.question}</div>
-
-                            {/* QUESTION PERFORMANCE BAR / BREAKDOWN */}
-                            <div className="pt-2 text-[10px]">
-                              <div className="flex justify-between font-bold text-slate-500 mb-1">
-                                <span>Attempts: {qs.totalAttempts}</span>
-                                <span>Correctness Rate: <strong className="text-indigo-600 font-black">{qs.correctnessRate}%</strong></span>
-                              </div>
-                              {/* Visual Progress Bar */}
-                              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
-                                <div className="bg-emerald-500 h-full" style={{ width: `${qs.totalAttempts > 0 ? (qs.correctAttempts / qs.totalAttempts) * 100 : 0}%` }} title="Correct" />
-                                <div className="bg-red-400 h-full" style={{ width: `${qs.totalAttempts > 0 ? (qs.incorrectAttempts / qs.totalAttempts) * 100 : 0}%` }} title="Incorrect" />
-                              </div>
-                              <div className="flex gap-4 mt-1 font-bold text-slate-400">
-                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 bg-emerald-500 rounded-full" /> Correct: {qs.correctAttempts}</span>
-                                <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 bg-red-400 rounded-full" /> Incorrect: {qs.incorrectAttempts}</span>
-                              </div>
-                            </div>
-
-                            {/* DETAILED STUDENT RESPONSE TIMINGS */}
-                            <div className="mt-2 pt-2 border-t border-slate-100 text-[10px]">
-                              <div className="text-slate-500 font-extrabold mb-1">Candidate Time Spent List:</div>
-                              <div className="flex flex-wrap gap-1.5 max-h-[50px] overflow-y-auto">
-                                {analysisResults.map((r, ri) => {
-                                  const ans = r.answers?.find((a: any) => String(a.questionId) === String(qs._id) || String(a.questionId) === String(qs.id));
-                                  const time = ans ? Number(ans.timeSpent || 0) : 0;
-                                  const mins = Math.floor(time / 60);
-                                  const secs = time % 60;
-                                  const timeStr = `${mins}m ${secs}s`;
-                                  return (
-                                    <span key={ri} className="bg-white border border-slate-200 px-2 py-0.5 rounded text-slate-700 font-mono text-[9px] font-bold shadow-2xs flex items-center gap-1" title={`${r.studentName} (${r.studentEmail})`}>
-                                      <span>{r.studentName.split(" ")[0]}:</span>
-                                      <span className="text-blue-600 font-black">{timeStr}</span>
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )) : (
-                  <div className="text-center py-24 text-slate-400 bg-white border border-slate-200 rounded-2xl shadow-sm text-xs font-semibold">
-                    Please select an assessment exam from the dropdown list to generate performance reports.
-                  </div>
-                )}
-              </div>
-          ) : activeTab === "set_allocation" ? (
-            <SetAllocationManagement exams={exams} onRefreshExams={fetchExams} />
-          ) : activeTab === "coding_bank" ? (
+            );
+          })() : activeTab === "coding_bank" ? (
             <CodingQuestionBank />
           ) : activeTab === "interviews" ? (
             <InterviewManagementHub />
@@ -4761,10 +5770,17 @@ const AdminDashboard = () => {
           ) : activeTab === "student_test" ? (
             <StudentExamSimulatorTab
               standardAndPaperExams={exams}
+              loadingParent={loading}
               onRefreshParent={fetchExams}
             />
+          ) : activeTab === "examiners" || activeTab === "students" || activeTab === "bulk" ? (
+            <UsersManagement
+              activeSection={activeTab}
+              hideSectionHeader
+              onCountsChange={handleDirectoryCountsChange}
+            />
           ) : activeTab === "users_mgmt" ? (
-            <UsersManagement />
+            <UsersManagement onCountsChange={handleDirectoryCountsChange} />
           ) : activeTab === "profile" ? (
             <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm max-w-xl text-left space-y-6">
               <div>
@@ -4832,7 +5848,7 @@ const AdminDashboard = () => {
                       <option value="">-- Select an Assessment Exam --</option>
                       {exams.map((ex) => (
                         <option key={ex._id} value={ex.examCode}>
-                          {ex.title} ({ex.examCode})
+                          {ex.title} ({ex.examCode}){isPaperCodeType(ex.assessmentType) ? " [NotePad Code]" : ""}
                         </option>
                       ))}
                     </select>
@@ -5049,10 +6065,29 @@ const AdminDashboard = () => {
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={Boolean(
+                        actionLoadingMap[
+                          `mail_${(viewingStudentResult?.studentEmail || "").toLowerCase().trim()}`
+                        ]
+                      )}
                       className="h-6 px-2 text-[9px] gap-1 font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 mt-1 border-emerald-250 flex items-center shadow-sm w-fit"
                       onClick={() => handleManualSendEmail(selectedExamCodeForAnalysis, viewingStudentResult?.studentEmail)}
                     >
-                      <Mail className="h-2.5 w-2.5" /> Email Scorecard
+                      {actionLoadingMap[
+                        `mail_${(viewingStudentResult?.studentEmail || "").toLowerCase().trim()}`
+                      ] ? (
+                        <>
+                          <Loader2 className="h-2.5 w-2.5 animate-spin" /> Sending...
+                        </>
+                      ) : viewingStudentResult?.isEmailed ? (
+                        <>
+                          <RotateCcw className="h-2.5 w-2.5" /> Resend Mail
+                        </>
+                      ) : (
+                        <>
+                          <Mail className="h-2.5 w-2.5" /> Email Scorecard
+                        </>
+                      )}
                     </Button>
                   </div>
                   <div className="flex flex-wrap gap-4 text-center md:justify-end flex-grow">
@@ -5093,6 +6128,162 @@ const AdminDashboard = () => {
               </DialogHeader>
 
               <div className="space-y-4 pt-2 text-left">
+                {Array.isArray(viewingStudentResult?.codeSubmissions) && viewingStudentResult.codeSubmissions.length > 0 ? (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-black uppercase tracking-wider text-purple-800 flex items-center gap-1.5">
+                        <Cpu className="h-4 w-4 text-purple-600" />
+                        NotePad Code &amp; Compiler Evaluation Report ({viewingStudentResult.assignedSet || "Assigned Set"})
+                      </h3>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={Boolean(
+                          actionLoadingMap[
+                            `eval_${(viewingStudentResult?.studentEmail || "").toLowerCase().trim()}`
+                          ]
+                        )}
+                        onClick={() =>
+                          handleEvaluatePaperCodeCandidate(
+                            selectedExamCodeForAnalysis || viewingStudentResult?.examCode || "",
+                            viewingStudentResult
+                          )
+                        }
+                        className="h-7 px-2.5 text-[11px] font-bold border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100 gap-1"
+                      >
+                        {actionLoadingMap[
+                          `eval_${(viewingStudentResult?.studentEmail || "").toLowerCase().trim()}`
+                        ] ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" /> Evaluating...
+                          </>
+                        ) : (
+                          <>
+                            <Cpu className="h-3 w-3" /> {viewingStudentResult.isCompilerEvaluated ? "Re-Run Compiler" : "Evaluate with Compiler"}
+                          </>
+                        )}
+                      </Button>
+                    </div>
+
+                    {viewingStudentResult.codeSubmissions.map((sub: any, sIdx: number) => {
+                      const verdict = String(sub.verdict || "PENDING").toUpperCase();
+                      const verdictColor =
+                        verdict === "AC"
+                          ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                          : verdict === "CE" || verdict === "RE" || verdict === "TLE"
+                            ? "bg-red-100 text-red-800 border-red-200"
+                            : verdict === "PENDING"
+                              ? "bg-slate-100 text-slate-600 border-slate-200"
+                              : "bg-amber-100 text-amber-800 border-amber-200";
+
+                      return (
+                        <div key={sIdx} className="p-4 rounded-xl border border-slate-200 bg-white space-y-3 shadow-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <Badge className="bg-slate-900 text-white text-[10px] font-mono">
+                                Q{sIdx + 1}
+                              </Badge>
+                              <span className="text-xs font-black text-slate-900">
+                                {sub.questionTitle || `Problem ${sIdx + 1}`}
+                              </span>
+                              <Badge className={`text-[10px] font-bold border ${verdictColor}`}>
+                                {verdict}
+                              </Badge>
+                              <Badge variant="outline" className="text-[10px] font-mono">
+                                {(sub.language || "java").toUpperCase()}
+                              </Badge>
+                            </div>
+                            <div className="flex items-center gap-2 text-xs font-bold">
+                              <span className="text-slate-500">
+                                Cases: {sub.totalTestCasesPassed || 0}/{sub.totalTestCasesCount || 0}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono">
+                                {sub.scoreAwarded ?? 0} / {sub.maxMarks ?? 0} Marks
+                              </span>
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">
+                              Student Notepad Code
+                            </div>
+                            <pre className="p-3 rounded-lg bg-slate-950 text-emerald-300 font-mono text-[11px] overflow-x-auto max-h-56 leading-relaxed">
+                              {sub.code || "// (No code submitted for this question)"}
+                            </pre>
+                          </div>
+
+                          {sub.compileError && (
+                            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-900 space-y-1">
+                              <div className="text-[10px] font-black uppercase text-red-700">
+                                Compilation Error Log
+                              </div>
+                              <pre className="font-mono text-[11px] whitespace-pre-wrap break-all">
+                                {sub.compileError}
+                              </pre>
+                            </div>
+                          )}
+
+                          {sub.runtimeError && (
+                            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 space-y-1">
+                              <div className="text-[10px] font-black uppercase text-amber-800">
+                                Runtime Error Log
+                              </div>
+                              <pre className="font-mono text-[11px] whitespace-pre-wrap break-all">
+                                {sub.runtimeError}
+                              </pre>
+                            </div>
+                          )}
+
+                          {Array.isArray(sub.testCaseResults) && sub.testCaseResults.length > 0 && (
+                            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                              <table className="w-full text-[11px] text-left">
+                                <thead>
+                                  <tr className="bg-slate-50 border-b text-slate-500 uppercase text-[9px] font-bold">
+                                    <th className="px-2.5 py-1.5">Case</th>
+                                    <th className="px-2.5 py-1.5">Type</th>
+                                    <th className="px-2.5 py-1.5">Input</th>
+                                    <th className="px-2.5 py-1.5">Expected</th>
+                                    <th className="px-2.5 py-1.5">Actual</th>
+                                    <th className="px-2.5 py-1.5 text-center">Status</th>
+                                    <th className="px-2.5 py-1.5 text-right">Marks</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 font-mono text-[10px]">
+                                  {sub.testCaseResults.map((tc: any, tcIdx: number) => (
+                                    <tr key={tcIdx} className={tc.passed ? "bg-emerald-50/30" : "bg-red-50/20"}>
+                                      <td className="px-2.5 py-1.5 font-bold">#{tc.caseNumber || tcIdx + 1}</td>
+                                      <td className="px-2.5 py-1.5">
+                                        {tc.isHidden ? "Hidden" : "Open"}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 max-w-[140px] truncate" title={tc.input}>
+                                        {tc.input}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 max-w-[140px] truncate" title={tc.expectedOutput}>
+                                        {tc.expectedOutput}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 max-w-[160px] truncate" title={tc.actualOutput || tc.errorOutput}>
+                                        {tc.actualOutput || (tc.errorOutput ? `ERR: ${tc.errorOutput}` : "—")}
+                                      </td>
+                                      <td className="px-2.5 py-1.5 text-center font-bold">
+                                        <span className={tc.passed ? "text-emerald-700" : "text-red-600"}>
+                                          {tc.status || (tc.passed ? "PASSED" : "FAILED")}
+                                        </span>
+                                      </td>
+                                      <td className="px-2.5 py-1.5 text-right font-bold">
+                                        {tc.marksAwarded ?? 0}/{tc.maxMarks ?? 0}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <>
                 <h3 className="text-xs font-bold text-slate-600">Evaluated Response Breakdown</h3>
                 {(!activeReviewExam || !activeReviewExam.questions || activeReviewExam.questions.length === 0) ? (
                   <div className="text-center py-6 text-slate-400 text-xs">
@@ -5273,9 +6464,290 @@ const AdminDashboard = () => {
                     })}
                   </div>
                 )}
+                  </>
+                )}
               </div>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* ======================================= */}
+      {/* 📧 ONE-BY-ONE MAIL DISPATCH LOADER MODAL */}
+      {/* ======================================= */}
+      <Dialog
+        open={mailDispatch.open}
+        onOpenChange={(v) => {
+          if (!v && !mailDispatch.running) {
+            setMailDispatch((prev) => ({ ...prev, open: false }));
+          }
+        }}
+      >
+        <DialogContent className="max-w-2xl w-full rounded-2xl p-6 font-sans text-left">
+          <DialogHeader className="border-b border-slate-100 pb-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  {mailDispatch.running ? (
+                    <Loader2 className="h-4 w-4 text-indigo-600 animate-spin" />
+                  ) : mailDispatch.failedCount > 0 ? (
+                    <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  )}
+                  Scorecard Mail Dispatch — {mailDispatch.examTitle} ({mailDispatch.examCode})
+                </DialogTitle>
+                <p className="text-[11px] text-slate-500 mt-0.5 font-medium">
+                  Sending scorecards sequentially (one by one) with real-time delivery status
+                </p>
+              </div>
+              <Badge className="bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-extrabold px-2.5 py-1">
+                {mailDispatch.processed} / {mailDispatch.total}
+              </Badge>
+            </div>
+          </DialogHeader>
+
+          <div className="space-y-4 pt-2">
+            {/* Progress Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
+                <span>
+                  {mailDispatch.running
+                    ? "Dispatching sequentially..."
+                    : mailDispatch.stopped
+                      ? "Dispatch stopped by admin"
+                      : "Dispatch completed"}
+                </span>
+                <span>
+                  {mailDispatch.total > 0
+                    ? Math.round((mailDispatch.processed / mailDispatch.total) * 100)
+                    : 0}
+                  %
+                </span>
+              </div>
+              <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    mailDispatch.failedCount > 0 && !mailDispatch.running
+                      ? "bg-amber-500"
+                      : "bg-indigo-600"
+                  }`}
+                  style={{
+                    width: `${
+                      mailDispatch.total > 0
+                        ? Math.round((mailDispatch.processed / mailDispatch.total) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMailDispatch((prev) => ({ ...prev, filter: "all" }))}
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold transition ${
+                    mailDispatch.filter === "all"
+                      ? "bg-slate-800 text-white border-slate-800"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                  }`}
+                >
+                  All: {mailDispatch.total}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMailDispatch((prev) => ({ ...prev, filter: "sent" }))}
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold transition ${
+                    mailDispatch.filter === "sent"
+                      ? "bg-emerald-600 text-white border-emerald-600"
+                      : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                  }`}
+                >
+                  Success: {mailDispatch.sentCount}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMailDispatch((prev) => ({ ...prev, filter: "failed" }))}
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold transition ${
+                    mailDispatch.filter === "failed"
+                      ? "bg-red-600 text-white border-red-600"
+                      : "bg-red-50 text-red-700 border-red-200 hover:bg-red-100"
+                  }`}
+                >
+                  Failed: {mailDispatch.failedCount}
+                </button>
+                {mailDispatch.skippedCount > 0 && (
+                  <Badge className="bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                    Skipped: {mailDispatch.skippedCount}
+                  </Badge>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMailDispatch((prev) => ({ ...prev, filter: "queued" }))}
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold transition ${
+                    mailDispatch.filter === "queued"
+                      ? "bg-blue-600 text-white border-blue-600"
+                      : "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100"
+                  }`}
+                >
+                  Remaining: {Math.max(0, mailDispatch.total - mailDispatch.processed)}
+                </button>
+              </div>
+            </div>
+
+            {/* Active Student Banner */}
+            {mailDispatch.running && mailDispatch.currentEmail && (
+              <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center gap-3">
+                <Loader2 className="h-5 w-5 text-indigo-600 animate-spin shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold text-indigo-900 uppercase tracking-wide">
+                    Currently Sending ({mailDispatch.processed + 1} of {mailDispatch.total})
+                  </div>
+                  <div className="text-xs font-bold text-slate-800 truncate">
+                    {mailDispatch.currentName}{" "}
+                    <span className="font-mono text-[11px] text-indigo-700">
+                      ({mailDispatch.currentEmail})
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Mail Server Warning Banner if Auth/IP error */}
+            {mailDispatch.fatalBanner && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 space-y-1">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
+                  Mail Server Configuration Error Detected
+                </div>
+                <div className="font-mono text-[10px] break-words">{mailDispatch.fatalBanner}</div>
+              </div>
+            )}
+
+            {/* One-by-One Live Queue List */}
+            <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-slate-50/40">
+              {mailDispatch.items
+                .map((item, idx) => ({ item, idx }))
+                .filter(({ item }) => {
+                  if (mailDispatch.filter === "sent") return item.status === "sent";
+                  if (mailDispatch.filter === "failed") return item.status === "failed" || item.status === "skipped";
+                  if (mailDispatch.filter === "queued") return item.status === "queued" || item.status === "sending";
+                  return true;
+                })
+                .map(({ item, idx }) => (
+                <div
+                  key={`${item.studentEmail}-${idx}`}
+                  className={`px-3 py-2 flex items-center justify-between gap-3 text-xs ${
+                    item.status === "sending" ? "bg-indigo-50/80" : "bg-white"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-slate-800 truncate flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono text-slate-400">#{idx + 1}</span>
+                      <span className="truncate">{item.studentName}</span>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500 truncate">
+                      {item.studentEmail || "(no email)"}
+                    </div>
+                    {item.detail && (item.status === "failed" || item.status === "sent") && (
+                      <div className={`text-[10px] font-medium mt-0.5 break-words ${item.status === "failed" ? "text-red-600" : "text-emerald-600"}`}>
+                        {item.detail}
+                      </div>
+                    )}
+                  </div>
+                  <div className="shrink-0">
+                    {item.status === "sending" && (
+                      <Badge className="bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold flex items-center gap-1">
+                        <Loader2 className="h-3 w-3 animate-spin" /> Sending
+                      </Badge>
+                    )}
+                    {item.status === "sent" && (
+                      <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold flex items-center gap-1">
+                        <CheckCircle2 className="h-3 w-3" /> Sent
+                      </Badge>
+                    )}
+                    {item.status === "failed" && (
+                      <Badge className="bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold flex items-center gap-1">
+                        <XCircle className="h-3 w-3" /> Failed
+                      </Badge>
+                    )}
+                    {item.status === "skipped" && (
+                      <Badge className="bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">
+                        Skipped
+                      </Badge>
+                    )}
+                    {item.status === "queued" && (
+                      <Badge className="bg-slate-50 text-slate-400 border border-slate-200 text-[10px] font-bold flex items-center gap-1">
+                        <Clock className="h-3 w-3" /> Queued
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Footer Actions */}
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              {mailDispatch.running ? (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={handleStopMailDispatch}
+                  className="text-xs font-bold rounded-xl"
+                >
+                  Stop Dispatch
+                </Button>
+              ) : (
+                <>
+                  {mailDispatch.failedCount > 0 && (
+                    <Button
+                      size="sm"
+                      onClick={handleRetryFailedMailDispatch}
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Retry Failed ({mailDispatch.failedCount})
+                    </Button>
+                  )}
+                  {mailDispatch.items.some((it) => it.status === "queued") && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        const pending = mailDispatch.items
+                          .filter((it) => it.status === "queued")
+                          .map((it) => ({ studentName: it.studentName, studentEmail: it.studentEmail }));
+                        runSequentialMailDispatch(mailDispatch.examCode, mailDispatch.examTitle, pending);
+                      }}
+                      className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                    >
+                      <Mail className="h-3.5 w-3.5" /> Send Pending ({mailDispatch.items.filter((it) => it.status === "queued").length})
+                    </Button>
+                  )}
+                  {mailDispatch.items.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        const allTargets = mailDispatch.items
+                          .filter((it) => it.status !== "skipped")
+                          .map((it) => ({ studentName: it.studentName, studentEmail: it.studentEmail }));
+                        runSequentialMailDispatch(mailDispatch.examCode, mailDispatch.examTitle, allTargets);
+                      }}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Resend All ({mailDispatch.items.filter((it) => it.status !== "skipped").length})
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setMailDispatch((prev) => ({ ...prev, open: false }))}
+                    className="text-xs font-bold rounded-xl"
+                  >
+                    Close
+                  </Button>
+                </>
+              )}
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
 

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import axiosInstance from "@/config/axiosClient";
-import { codingApi } from "@/services/codingApi";
+import { codingApi, setCodingToken } from "@/services/codingApi";
 import { User } from "@/types/exam";
 import Swal from "sweetalert2";
 
@@ -54,7 +54,11 @@ const CoreAdminLogin = ({ initialRole = "admin" }: CoreAdminLoginProps) => {
         setUser(userWithTimestamp);
         localStorage.setItem("user", JSON.stringify(userWithTimestamp));
         localStorage.setItem("coreAdmin", "true");
-        await codingApi.issueToken({ email: cleanEmail, password: password.trim() }).catch(() => {});
+        if (res.data.token) {
+          setCodingToken(res.data.token);
+        } else {
+          await codingApi.issueToken({ email: adminUser.email || cleanEmail, password: password.trim() }).catch(() => {});
+        }
 
         Swal.fire({
           title: "Examiner Access Granted",
@@ -132,7 +136,11 @@ const CoreAdminLogin = ({ initialRole = "admin" }: CoreAdminLoginProps) => {
         setUser(adminUser);
         localStorage.setItem("user", JSON.stringify(adminUser));
         localStorage.setItem("coreAdmin", "true");
-        await codingApi.issueToken({ email: cleanId, password: password.trim() }).catch(() => {});
+        if (res.data.token) {
+          setCodingToken(res.data.token);
+        } else {
+          await codingApi.issueToken({ email: cleanId, password: password.trim() }).catch(() => {});
+        }
 
         Swal.fire({
           title: "Core Admin Authenticated",

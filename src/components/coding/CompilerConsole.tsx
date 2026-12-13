@@ -44,6 +44,7 @@ interface CompilerConsoleProps {
   result: CodingExecutionResult | null;
   terminalHistory?: TerminalEntry[];
   submissionOutcome?: {
+    scoresHidden?: boolean;
     submission: CodingSubmissionRecord;
     results: CodingSubmissionResultItem[];
     summary?: CodingSubmissionSummary;
@@ -156,16 +157,20 @@ export const CompilerConsole: React.FC<CompilerConsoleProps> = ({
               }`}
             >
               <CheckCircle2 className="h-3.5 w-3.5 text-cyan-400" />
-              Test Results
+              Submission Status
               {submissionOutcome && (
                 <span
                   className={`px-1.5 rounded text-[10px] font-mono ${
-                    submissionOutcome.submission.verdict === "AC"
+                    submissionOutcome.scoresHidden || submissionOutcome.submission.verdict === "SAVED"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : submissionOutcome.submission.verdict === "AC"
                       ? "bg-emerald-500/20 text-emerald-300"
                       : "bg-amber-500/20 text-amber-300"
                   }`}
                 >
-                  {submissionOutcome.submission.verdict}
+                  {submissionOutcome.scoresHidden || submissionOutcome.submission.verdict === "SAVED"
+                    ? "Submitted"
+                    : submissionOutcome.submission.verdict}
                 </span>
               )}
             </button>
@@ -569,7 +574,21 @@ export const CompilerConsole: React.FC<CompilerConsoleProps> = ({
           <div className="space-y-3 text-xs">
             {!submissionOutcome ? (
               <div className="text-slate-500 py-4 text-center">
-                Click <strong>Submit Code</strong> to evaluate against all sample and hidden test cases.
+                Click <strong>Submit Code</strong> to submit your solution.
+              </div>
+            ) : submissionOutcome.scoresHidden || submissionOutcome.submission.verdict === "SAVED" || submissionOutcome.submission.scoreAwarded === null ? (
+              <div className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-700/50 text-emerald-100 flex items-start gap-3">
+                <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="text-sm font-bold text-white">Submitted Successfully</div>
+                  <p className="text-xs text-emerald-200/90 leading-relaxed">
+                    Your solution has been securely saved for this question. Detailed test case evaluation and marks will be processed and published by the administrator.
+                  </p>
+                  <div className="text-[11px] font-mono text-emerald-300/80 pt-1">
+                    Language: <span className="uppercase">{submissionOutcome.submission.language}</span> • Recorded:{" "}
+                    {new Date(submissionOutcome.submission.createdAt).toLocaleTimeString()}
+                  </div>
+                </div>
               </div>
             ) : (() => {
               const sub = submissionOutcome.submission;

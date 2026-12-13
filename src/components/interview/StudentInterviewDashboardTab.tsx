@@ -177,6 +177,10 @@ export const StudentInterviewDashboardTab: React.FC = () => {
                       <div className="text-[11px] font-bold text-emerald-700">
                         Last Score: {iv.latestReport.maxScore === 100 ? `${iv.latestReport.totalScore}/100` : `${Number(iv.latestReport.percentage || 0).toFixed(1)}/100`} ({iv.latestReport.percentage}%)
                       </div>
+                    ) : iv.completionStatus === "completed" ? (
+                      <span className="text-[11px] font-semibold text-amber-700">
+                        Submitted • Pending Release
+                      </span>
                     ) : (
                       <span className="text-[11px] text-slate-400">Total Marks: {iv.totalMarks}</span>
                     )}
@@ -230,56 +234,71 @@ export const StudentInterviewDashboardTab: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {reports.map((rep) => (
-                  <tr key={rep._id} className="hover:bg-slate-50/70">
-                    <td className="px-5 py-3.5">
-                      <div className="font-bold text-slate-900">{rep.interviewTitle || "AI Technical Interview"}</div>
-                      <div className="text-[10px] text-slate-400">
-                        {rep.category || "Technical"} • {new Date(rep.generatedAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
-                      </div>
-                    </td>
-                    <td className="px-5 py-3.5 text-center font-black text-slate-900">
-                      {rep.maxScore === 100
-                        ? `${rep.totalScore} / 100 (${rep.percentage}%)`
-                        : `${Number(rep.percentage || 0).toFixed(1)} / 100 (${rep.totalScore}/${rep.maxScore})`}
-                    </td>
-                    <td className="px-5 py-3.5 text-center font-semibold">
-                      {rep.questionsAnswered} / {rep.questionsTotal}
-                    </td>
-                    <td className="px-5 py-3.5 text-center">
-                      <Badge
-                        className={`text-[10px] font-bold ${
-                          rep.passed
-                            ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-                            : "bg-amber-100 text-amber-800 border-amber-200"
-                        }`}
-                      >
-                        {rep.recommendation}
-                      </Badge>
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setSelectedReport(rep)}
-                          className="h-8 px-3 text-xs font-bold text-indigo-700 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 gap-1"
+                {reports.map((rep) => {
+                  const released = rep.isReleasedToCandidate !== false;
+                  return (
+                    <tr key={rep._id} className="hover:bg-slate-50/70">
+                      <td className="px-5 py-3.5">
+                        <div className="font-bold text-slate-900">{rep.interviewTitle || "AI Technical Interview"}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {rep.category || "Technical"} • {new Date(rep.generatedAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 text-center font-black text-slate-900">
+                        {!released ? (
+                          <span className="text-xs font-semibold text-amber-700">Pending Release</span>
+                        ) : rep.maxScore === 100 ? (
+                          `${rep.totalScore} / 100 (${rep.percentage}%)`
+                        ) : (
+                          `${Number(rep.percentage || 0).toFixed(1)} / 100 (${rep.totalScore}/${rep.maxScore})`
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5 text-center font-semibold">
+                        {rep.questionsAnswered} / {rep.questionsTotal}
+                      </td>
+                      <td className="px-5 py-3.5 text-center">
+                        <Badge
+                          className={`text-[10px] font-bold ${
+                            !released
+                              ? "bg-amber-50 text-amber-800 border-amber-200"
+                              : rep.passed
+                                ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                : "bg-amber-100 text-amber-800 border-amber-200"
+                          }`}
                         >
-                          <Eye className="h-3.5 w-3.5" /> View Report
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => interviewApi.downloadCandidateReportPdf(rep.sessionId)}
-                          className="h-8 px-2.5 text-xs font-bold text-slate-700 border-slate-200 hover:bg-slate-100 gap-1"
-                          title="Download PDF Report"
-                        >
-                          <Download className="h-3.5 w-3.5" /> PDF
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {!released ? "Pending Examiner" : rep.recommendation}
+                        </Badge>
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        {released ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setSelectedReport(rep)}
+                              className="h-8 px-3 text-xs font-bold text-indigo-700 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 gap-1"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> View Report
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => interviewApi.downloadCandidateReportPdf(rep.sessionId)}
+                              className="h-8 px-2.5 text-xs font-bold text-slate-700 border-slate-200 hover:bg-slate-100 gap-1"
+                              title="Download PDF Report"
+                            >
+                              <Download className="h-3.5 w-3.5" /> PDF
+                            </Button>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700">
+                            <Clock className="h-3.5 w-3.5" /> Awaiting Score Release
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

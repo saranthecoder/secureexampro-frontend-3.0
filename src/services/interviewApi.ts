@@ -1,5 +1,5 @@
 import axiosInstance from "@/config/axiosClient";
-import { codingApi, ensureStudentCodingToken, getCodingToken } from "./codingApi";
+import { codingApi, ensureAdminCodingSession, ensureStudentCodingToken, getCodingToken } from "./codingApi";
 import {
   InterviewAssignableStudent,
   InterviewAdminDetailedReportPayload,
@@ -39,25 +39,8 @@ function authHeaders(withSession = false) {
 }
 
 export const interviewApi = {
-  async ensureAdminSession(): Promise<boolean> {
-    if (getCodingToken()) return true;
-    try {
-      const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
-      const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
-      if (
-        (localStorage.getItem("coreAdmin") === "true" || storedUser?.role === "admin") &&
-        (savedAdmin?.email || storedUser?.email)
-      ) {
-        await codingApi.issueToken({
-          email: savedAdmin.email || storedUser.email || "coreadmin@secureexam.com",
-          password: savedAdmin.password || "Secure@123",
-        });
-        return !!getCodingToken();
-      }
-    } catch {
-      return false;
-    }
-    return !!getCodingToken();
+  async ensureAdminSession(forceRefresh = false): Promise<boolean> {
+    return ensureAdminCodingSession(forceRefresh);
   },
 
   // ==================== CATEGORIES ====================
@@ -412,6 +395,44 @@ export const interviewApi = {
     const res = await axiosInstance.patch(
       `/interview/admin/reports/${sessionId}/release`,
       { isReleasedToCandidate },
+      { headers: authHeaders() }
+    );
+    return res.data;
+  },
+
+  async toggleTemplateResultRelease(
+    templateId: string,
+    isResultReleased?: boolean
+  ): Promise<{
+    success: boolean;
+    templateId: string;
+    interviewCode: string;
+    title: string;
+    isResultReleased: boolean;
+    resultReleasedAt?: string | null;
+  }> {
+    const res = await axiosInstance.post(
+      `/interview/admin/templates/${templateId}/release-results`,
+      typeof isResultReleased === "boolean" ? { isResultReleased } : {},
+      { headers: authHeaders() }
+    );
+    return res.data;
+  },
+
+  async sendCandidateReportEmail(sessionId: string): Promise<{
+    success: boolean;
+    sessionId: string;
+    recipient: string;
+    isEmailed: boolean;
+    emailedAt: string;
+    interviewCode: string;
+    totalScore: number;
+    maxScore: number;
+    percentage: number;
+  }> {
+    const res = await axiosInstance.post(
+      `/interview/admin/reports/${sessionId}/send-email`,
+      {},
       { headers: authHeaders() }
     );
     return res.data;

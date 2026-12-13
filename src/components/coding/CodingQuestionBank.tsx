@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Code2,
@@ -23,6 +23,12 @@ import {
   Trash2,
   Play,
   Clock,
+  Lock,
+  Unlock,
+  Mail,
+  RotateCcw,
+  Loader2,
+  XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,7 +36,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { CardListSkeleton, FormModalSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
-import { codingApi, getCodingToken } from "@/services/codingApi";
+import { codingApi, ensureAdminCodingSession, isCodingTokenValid, getCodingToken } from "@/services/codingApi";
 import {
   CodingAssignableStudent,
   CodingExamSummary,
@@ -38,6 +44,7 @@ import {
   CodingSampleTestCase,
 } from "@/types/coding";
 import CodingQuestionEditorModal from "./CodingQuestionEditorModal";
+import { isQaTestCandidateRow } from "@/utils/qaEmailFilter";
 import CodingQuestionPreviewModal from "./CodingQuestionPreviewModal";
 import CodingSecurityDashboardModal from "./CodingSecurityDashboardModal";
 import CodingLiveMonitor from "./CodingLiveMonitor";
@@ -52,10 +59,8 @@ const toLocalDateTimeInput = (value?: string | Date | number) => {
 
 export const CodingQuestionBank: React.FC = () => {
   const navigate = useNavigate();
-  const [hasToken, setHasToken] = useState(!!getCodingToken());
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authenticating, setAuthenticating] = useState(false);
+  const [hasToken, setHasToken] = useState(() => isCodingTokenValid(getCodingToken()));
+  const [resolvingSession, setResolvingSession] = useState(true);
 
   const [questions, setQuestions] = useState<CodingQuestionItem[]>([]);
   const [exams, setExams] = useState<CodingExamSummary[]>([]);
@@ -97,6 +102,50 @@ export const CodingQuestionBank: React.FC = () => {
   const [savingTiming, setSavingTiming] = useState(false);
   const [examQuestionsPerCandidate, setExamQuestionsPerCandidate] = useState(0);
   const [savingExamDrawCount, setSavingExamDrawCount] = useState(false);
+  const [togglingRelease, setTogglingRelease] = useState(false);
+  const [preparingMailExam, setPreparingMailExam] = useState(false);
+
+  type CodingBankMailStatus = "queued" | "sending" | "success" | "failed";
+  interface CodingBankMailItem {
+    attemptId: string;
+    candidateName: string;
+    candidateEmail: string;
+    examCode: string;
+    status: CodingBankMailStatus;
+    score?: number;
+    maxScore?: number;
+    error?: string;
+  }
+  const mailAbortRef = useRef(false);
+  const [mailModal, setMailModal] = useState<{
+    open: boolean;
+    sending: boolean;
+    stopped: boolean;
+    title: string;
+    subtitle: string;
+    total: number;
+    processed: number;
+    successCount: number;
+    failedCount: number;
+    currentName: string;
+    currentEmail: string;
+    filter: "all" | "success" | "failed" | "remaining";
+    items: CodingBankMailItem[];
+  }>({
+    open: false,
+    sending: false,
+    stopped: false,
+    title: "",
+    subtitle: "",
+    total: 0,
+    processed: 0,
+    successCount: 0,
+    failedCount: 0,
+    currentName: "",
+    currentEmail: "",
+    filter: "all",
+    items: [],
+  });
 
   // Exam Evaluation, Security, Assign & Live Monitor modals
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -166,6 +215,23 @@ export const CodingQuestionBank: React.FC = () => {
       }
     } catch (err: any) {
       if (err?.response?.status === 401) {
+        const refreshed = await ensureAdminCodingSession(true);
+        if (refreshed) {
+          try {
+            const [qRes, eRes, sRes] = await Promise.all([
+              codingApi.listBankQuestions({ includeArchived: true }),
+              codingApi.listAdminExams(),
+              codingApi.listAssignableStudents().catch(() => ({ students: [] })),
+            ]);
+            setQuestions(qRes.questions || []);
+            const examList = eRes.exams || [];
+            setExams(examList);
+            setStudentsDir(sRes.students || []);
+            if (!targetExamId && examList.length > 0) setTargetExamId(examList[0]._id);
+            setHasToken(true);
+            return;
+          } catch {}
+        }
         setHasToken(false);
       } else {
         console.error("Failed to load coding bank:", err);
@@ -176,48 +242,23 @@ export const CodingQuestionBank: React.FC = () => {
   }, [targetExamId]);
 
   useEffect(() => {
-    // Attempt silent token issue for default coreadmin session if token missing
+    let active = true;
     const ensureSession = async () => {
-      if (!getCodingToken()) {
-        try {
-          const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
-          const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
-          if (
-            (localStorage.getItem("coreAdmin") === "true" || storedUser?.role === "admin") &&
-            (savedAdmin?.email || storedUser?.email)
-          ) {
-            await codingApi.issueToken({
-              email: savedAdmin.email || storedUser.email || "coreadmin@secureexam.com",
-              password: savedAdmin.password || "Secure@123",
-            });
-            setHasToken(true);
-            return;
-          }
-        } catch {}
-      }
-      if (getCodingToken()) {
-        setHasToken(true);
-      }
+      setResolvingSession(true);
+      const ok = await ensureAdminCodingSession();
+      if (!active) return;
+      setHasToken(ok);
+      setResolvingSession(false);
     };
     ensureSession();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     if (hasToken) loadData();
   }, [hasToken, loadData]);
-
-  const handleManualUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthenticating(true);
-    try {
-      await codingApi.issueToken({ email: authEmail.trim(), password: authPassword });
-      setHasToken(true);
-    } catch (err: any) {
-      Swal.fire("Authentication Failed", err?.response?.data?.message || "Invalid credentials.", "error");
-    } finally {
-      setAuthenticating(false);
-    }
-  };
 
   const allTopics = useMemo(() => {
     const set = new Set<string>();
@@ -438,6 +479,241 @@ export const CodingQuestionBank: React.FC = () => {
       Swal.fire("Error", err?.response?.data?.message || "Failed to create coding exam.", "error");
     } finally {
       setCreatingExam(false);
+    }
+  };
+
+  const handleToggleReleaseExam = async () => {
+    if (!targetExamId || !selectedExam) return;
+    setTogglingRelease(true);
+    try {
+      const res = await codingApi.toggleCodingResultRelease(
+        targetExamId,
+        !selectedExam.isResultReleased
+      );
+      await loadData();
+      Swal.fire({
+        title: res.isResultReleased ? "Scores Released!" : "Scores Hidden!",
+        text: res.isResultReleased
+          ? `${selectedExam.title} scores are now visible to students.`
+          : `${selectedExam.title} scores are now hidden from students.`,
+        icon: "success",
+        timer: 1700,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Release Update Failed", err?.response?.data?.message || "Failed to update result release state.", "error");
+    } finally {
+      setTogglingRelease(false);
+    }
+  };
+
+  const runCodingMailDispatch = async (
+    targets: Array<{ attemptId: string; candidateName: string; candidateEmail: string; examCode: string }>,
+    title: string,
+    subtitle: string
+  ) => {
+    if (targets.length === 0) return;
+    mailAbortRef.current = false;
+    const initialItems: CodingBankMailItem[] = targets.map((t) => ({
+      attemptId: t.attemptId,
+      candidateName: t.candidateName || t.candidateEmail,
+      candidateEmail: t.candidateEmail,
+      examCode: t.examCode,
+      status: "queued",
+    }));
+
+    setMailModal({
+      open: true,
+      sending: true,
+      stopped: false,
+      title,
+      subtitle,
+      total: initialItems.length,
+      processed: 0,
+      successCount: 0,
+      failedCount: 0,
+      currentName: "",
+      currentEmail: "",
+      filter: "all",
+      items: initialItems,
+    });
+
+    for (let i = 0; i < initialItems.length; i++) {
+      if (mailAbortRef.current) {
+        setMailModal((prev) => ({
+          ...prev,
+          sending: false,
+          stopped: true,
+          currentName: "",
+          currentEmail: "",
+        }));
+        return;
+      }
+
+      const item = initialItems[i];
+      setMailModal((prev) => ({
+        ...prev,
+        currentName: item.candidateName,
+        currentEmail: item.candidateEmail,
+        items: prev.items.map((it, idx) => (idx === i ? { ...it, status: "sending" } : it)),
+      }));
+
+      try {
+        const res = await codingApi.sendCodingReportEmail(item.attemptId);
+        setMailModal((prev) => ({
+          ...prev,
+          processed: prev.processed + 1,
+          successCount: prev.successCount + 1,
+          items: prev.items.map((it, idx) =>
+            idx === i
+              ? { ...it, status: "success", score: res.totalScore, maxScore: res.maxScore }
+              : it
+          ),
+        }));
+      } catch (err: any) {
+        const msg = err?.response?.data?.message || err?.message || "Mail dispatch failed";
+        setMailModal((prev) => ({
+          ...prev,
+          processed: prev.processed + 1,
+          failedCount: prev.failedCount + 1,
+          items: prev.items.map((it, idx) =>
+            idx === i ? { ...it, status: "failed", error: msg } : it
+          ),
+        }));
+      }
+    }
+
+    setMailModal((prev) => ({
+      ...prev,
+      sending: false,
+      currentName: "",
+      currentEmail: "",
+    }));
+    void loadAll();
+  };
+
+  const handleViewCodingSentMailData = async () => {
+    if (!targetExamId || !selectedExam) return;
+    setPreparingMailExam(true);
+    try {
+      const overview = await codingApi.getAdminReportsOverview({ examId: targetExamId });
+      const rawRows = overview?.candidateResults || [];
+      const rows = rawRows.filter((r) => !isQaTestCandidateRow(r));
+      if (rows.length === 0) {
+        Swal.fire(
+          "No Attempts Found",
+          rawRows.length > 0
+            ? `Only Admin/Examiner QA test attempts were found for [${selectedExam.examCode}] ${selectedExam.title}.`
+            : `No candidate attempts found for [${selectedExam.examCode}] ${selectedExam.title} yet.`,
+          "info"
+        );
+        return;
+      }
+
+      const items: CodingBankMailItem[] = rows.map((r) => ({
+        attemptId: r.attemptId,
+        candidateName: r.candidateName || r.candidateEmail || "Candidate",
+        candidateEmail: r.candidateEmail || "",
+        examCode: r.examCode || selectedExam.examCode,
+        status: r.isEmailed ? "success" : "queued",
+        score: r.totalScore,
+        maxScore: r.maxScore,
+        error: !r.isEmailed && r.emailError ? r.emailError : undefined,
+      }));
+      const successCount = items.filter((it) => it.status === "success").length;
+
+      setMailModal({
+        open: true,
+        sending: false,
+        stopped: false,
+        title: `Mail Delivery Status — [${selectedExam.examCode}] ${selectedExam.title}`,
+        subtitle: `${successCount} sent, ${Math.max(0, items.length - successCount)} pending out of ${items.length} eligible candidates`,
+        total: items.length,
+        processed: successCount,
+        successCount,
+        failedCount: 0,
+        currentName: "",
+        currentEmail: "",
+        filter: "all",
+        items,
+      });
+    } catch (err: any) {
+      Swal.fire("Error", err?.response?.data?.message || "Failed to load sent mail details.", "error");
+    } finally {
+      setPreparingMailExam(false);
+    }
+  };
+
+  const handleOpenSendCodingExamMails = async () => {
+    if (!targetExamId || !selectedExam) return;
+    setPreparingMailExam(true);
+    try {
+      const overview = await codingApi.getAdminReportsOverview({ examId: targetExamId });
+      const rawRows = overview?.candidateResults || [];
+      const rows = rawRows.filter((r) => !isQaTestCandidateRow(r));
+      if (rows.length === 0) {
+        Swal.fire(
+          "No Attempts Found",
+          rawRows.length > 0
+            ? `Only Admin/Examiner QA test attempts were found for [${selectedExam.examCode}] ${selectedExam.title}. No student attempts are eligible for score emails yet.`
+            : `No candidate attempts found for [${selectedExam.examCode}] ${selectedExam.title} yet.`,
+          "info"
+        );
+        return;
+      }
+
+      const sentCount = rows.filter((r) => r.isEmailed).length;
+      const pendingRows = rows.filter((r) => !r.isEmailed);
+      let rowsToSend = rows;
+
+      if (sentCount > 0 && pendingRows.length > 0) {
+        const choice = await Swal.fire({
+          title: `Dispatch Scorecards — [${selectedExam.examCode}]`,
+          html: `<b>${sentCount}</b> student(s) have already received their detailed coding scorecard mail, and <b>${pendingRows.length}</b> student(s) are pending.<br/><br/>Choose whether to email pending students only or resend to everyone:`,
+          icon: "question",
+          showDenyButton: true,
+          showCancelButton: true,
+          confirmButtonColor: "#4f46e5",
+          denyButtonColor: "#0f766e",
+          confirmButtonText: `Send Pending Only (${pendingRows.length})`,
+          denyButtonText: `Resend All (${rows.length})`,
+        });
+        if (choice.isConfirmed) {
+          rowsToSend = pendingRows;
+        } else if (choice.isDenied) {
+          rowsToSend = rows;
+        } else {
+          return;
+        }
+      } else {
+        const confirm = await Swal.fire({
+          title:
+            sentCount === rows.length
+              ? `Resend All Scorecards (${rows.length})?`
+              : `Send Detailed Scorecards for [${selectedExam.examCode}]?`,
+          html: `This will manually email detailed coding scorecards &amp; test-case breakdowns to <b>${rows.length}</b> candidate(s) one by one.`,
+          icon: "question",
+          showCancelButton: true,
+          confirmButtonColor: "#4f46e5",
+          confirmButtonText: `Yes, Send Scorecards (${rows.length})`,
+        });
+        if (!confirm.isConfirmed) return;
+      }
+
+      await runCodingMailDispatch(
+        rowsToSend.map((r) => ({
+          attemptId: r.attemptId,
+          candidateName: r.candidateName,
+          candidateEmail: r.candidateEmail,
+          examCode: r.examCode,
+        })),
+        `Dispatching Scorecards — [${selectedExam.examCode}] ${selectedExam.title}`,
+        "Sending detailed coding reports & test case results sequentially"
+      );
+    } catch (err: any) {
+      Swal.fire("Error", err?.response?.data?.message || "Failed to load candidates for mail dispatch.", "error");
+    } finally {
+      setPreparingMailExam(false);
     }
   };
 
@@ -689,31 +965,47 @@ export const CodingQuestionBank: React.FC = () => {
     }
   };
 
+  if (resolvingSession) {
+    return (
+      <div className="space-y-3">
+        <TableSkeleton rows={5} cols={4} />
+      </div>
+    );
+  }
+
   if (!hasToken) {
     return (
       <Card className="max-w-md mx-auto border border-slate-200 shadow-sm bg-white rounded-2xl text-left">
         <CardHeader>
           <CardTitle className="text-base font-bold flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-blue-600" /> Verify Coding Bank Session
+            <KeyRound className="h-5 w-5 text-blue-600" /> Admin Session Expired
           </CardTitle>
           <CardDescription className="text-xs">
-            Sign in with your Examiner or Admin credentials to access the protected Coding Question Bank API.
+            Your authorization token has expired. Click below to reconnect your logged-in Admin session or sign in again.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleManualUnlock} className="space-y-3">
-            <div>
-              <Label className="text-xs font-bold">Email</Label>
-              <Input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} required className="text-xs" />
-            </div>
-            <div>
-              <Label className="text-xs font-bold">Password</Label>
-              <Input type="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} required className="text-xs" />
-            </div>
-            <Button type="submit" disabled={authenticating} className="w-full bg-blue-600 hover:bg-blue-700 text-xs font-bold">
-              {authenticating ? "Authenticating..." : "Unlock Coding Question Bank"}
-            </Button>
-          </form>
+        <CardContent className="flex gap-2">
+          <Button
+            type="button"
+            onClick={async () => {
+              setResolvingSession(true);
+              const ok = await ensureAdminCodingSession(true);
+              setHasToken(ok);
+              setResolvingSession(false);
+              if (!ok) navigate("/coreadmin-login");
+            }}
+            className="flex-1 bg-blue-600 hover:bg-blue-700 text-xs font-bold"
+          >
+            Reconnect Session
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => navigate("/coreadmin-login")}
+            className="text-xs font-bold"
+          >
+            Go to Login
+          </Button>
         </CardContent>
       </Card>
     );
@@ -888,8 +1180,8 @@ export const CodingQuestionBank: React.FC = () => {
           </div>
 
           {selectedExam && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <span className="inline-flex items-center gap-1 font-bold text-slate-700">
                   <Clock className="h-3.5 w-3.5 text-indigo-600" /> Schedule:
                 </span>
@@ -910,6 +1202,68 @@ export const CodingQuestionBank: React.FC = () => {
                 <span>
                   Duration: <strong className="text-slate-900">{selectedExam.durationMinutes} mins</strong>
                 </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!targetExamId || togglingRelease}
+                  onClick={handleToggleReleaseExam}
+                  className={`h-7 text-[11px] font-bold gap-1 px-2.5 whitespace-nowrap ${
+                    selectedExam?.isResultReleased
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                      : "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                  }`}
+                  title="Release or hide coding scores in Student Portal"
+                >
+                  {selectedExam?.isResultReleased ? <Unlock className="h-3 w-3 shrink-0" /> : <Lock className="h-3 w-3 shrink-0" />}
+                  <span>{selectedExam?.isResultReleased ? "Released" : "Release Results"}</span>
+                </Button>
+                {(selectedExam?.mailStats?.emailedCount || 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={!targetExamId || preparingMailExam || mailModal.sending}
+                    onClick={handleViewCodingSentMailData}
+                    title="View sent & pending mail delivery details"
+                    className={`h-7 px-2.5 text-[11px] gap-1 font-bold rounded-md border inline-flex items-center whitespace-nowrap transition ${
+                      (selectedExam?.mailStats?.pendingCount || 0) === 0
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                        : "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                    <span>
+                      Mails Sent: {selectedExam.mailStats?.emailedCount}/{selectedExam.mailStats?.totalResults}
+                    </span>
+                  </button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!targetExamId || preparingMailExam || mailModal.sending}
+                  onClick={handleOpenSendCodingExamMails}
+                  className={`h-7 text-[11px] font-bold gap-1 px-2.5 whitespace-nowrap ${
+                    (selectedExam?.mailStats?.emailedCount || 0) > 0
+                      ? "bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100"
+                      : "bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100"
+                  }`}
+                  title={
+                    (selectedExam?.mailStats?.emailedCount || 0) > 0
+                      ? "Resend coding scorecards or email pending candidates"
+                      : "Send detailed coding scorecards & test case results via email one by one"
+                  }
+                >
+                  {preparingMailExam ? (
+                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                  ) : (selectedExam?.mailStats?.emailedCount || 0) > 0 ? (
+                    <RotateCcw className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Mail className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>{(selectedExam?.mailStats?.emailedCount || 0) > 0 ? "Resend Mail" : "Send Mails"}</span>
+                </Button>
               </div>
               {showEditTiming && (
                 <form onSubmit={handleSaveExamTiming} className="w-full pt-2 mt-1 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
@@ -957,12 +1311,12 @@ export const CodingQuestionBank: React.FC = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 items-stretch">
             {/* Step 1 */}
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 flex flex-col justify-between gap-1.5">
-              <div className="flex items-center justify-between">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-col justify-between gap-2">
+              <div className="flex items-center justify-between gap-1">
                 <span className="text-[10px] font-black uppercase text-indigo-600">1 • Exam</span>
-                <Badge className={selectedExam ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0" : "bg-slate-200 text-slate-600 text-[9px] px-1.5 py-0"}>
+                <Badge className={selectedExam ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0.5" : "bg-slate-200 text-slate-600 text-[9px] px-1.5 py-0.5"}>
                   {selectedExam ? selectedExam.examCode : "None"}
                 </Badge>
               </div>
@@ -971,32 +1325,32 @@ export const CodingQuestionBank: React.FC = () => {
                 size="sm"
                 variant="outline"
                 onClick={() => setShowCreateExam((v) => !v)}
-                className="h-7 text-[11px] font-bold gap-1 bg-white"
+                className="w-full h-8 text-[11px] font-bold gap-1 bg-white whitespace-nowrap"
               >
-                <Layers className="h-3 w-3 text-indigo-600" />
-                {showCreateExam ? "Close Form" : "Create Exam"}
+                <Layers className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                <span>{showCreateExam ? "Close Form" : "Create Exam"}</span>
               </Button>
             </div>
 
             {/* Step 2 */}
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 flex flex-col justify-between gap-1.5">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-col justify-between gap-2">
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[10px] font-black uppercase text-blue-600">2 • Pool &amp; Draw</span>
-                <Badge className={(selectedExam?.questionIds?.length || 0) > 0 ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0" : "bg-amber-100 text-amber-800 text-[9px] px-1.5 py-0"}>
+                <Badge className={(selectedExam?.questionIds?.length || 0) > 0 ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0.5" : "bg-amber-100 text-amber-800 text-[9px] px-1.5 py-0.5"}>
                   {selectedExam?.questionIds?.length || 0} Pool ·{" "}
                   {(selectedExam?.questionsPerCandidate || 0) > 0 ? `${selectedExam?.questionsPerCandidate}/Stu` : "All"}
                 </Badge>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 <Button
                   type="button"
                   size="sm"
                   disabled={attaching || selectedQuestionIds.length === 0 || !targetExamId}
                   onClick={handleAttachSelectedToExam}
-                  className="flex-1 h-7 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold gap-1 px-2"
+                  className="flex-1 h-8 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold gap-1 px-2 whitespace-nowrap"
                 >
-                  <Send className="h-3 w-3" />
-                  {attaching ? "Saving..." : `Add (${selectedQuestionIds.length})`}
+                  <Send className="h-3 w-3 shrink-0" />
+                  <span>{attaching ? "Saving..." : `Add (${selectedQuestionIds.length})`}</span>
                 </Button>
                 {selectedExam && (
                   <div className="flex items-center gap-1 shrink-0" title="Random questions served per student (0 = all)">
@@ -1006,7 +1360,7 @@ export const CodingQuestionBank: React.FC = () => {
                       max={200}
                       value={examQuestionsPerCandidate}
                       onChange={(e) => setExamQuestionsPerCandidate(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-12 h-7 text-[11px] px-1.5 bg-white text-center font-bold"
+                      className="w-12 h-8 text-[11px] px-1.5 bg-white text-center font-bold"
                     />
                     <Button
                       type="button"
@@ -1014,7 +1368,7 @@ export const CodingQuestionBank: React.FC = () => {
                       variant="outline"
                       disabled={savingExamDrawCount}
                       onClick={handleSaveRandomQuestionCount}
-                      className="h-7 px-1.5 text-[10px] font-bold bg-white border-blue-200 text-blue-700 hover:bg-blue-50"
+                      className="h-8 px-2 text-[10px] font-bold bg-white border-blue-200 text-blue-700 hover:bg-blue-50"
                     >
                       {savingExamDrawCount ? "..." : "Set"}
                     </Button>
@@ -1024,10 +1378,10 @@ export const CodingQuestionBank: React.FC = () => {
             </div>
 
             {/* Step 3 */}
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 flex flex-col justify-between gap-1.5">
-              <div className="flex items-center justify-between">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-col justify-between gap-2">
+              <div className="flex items-center justify-between gap-1">
                 <span className="text-[10px] font-black uppercase text-amber-700">3 • Share &amp; Test</span>
-                <Badge className={assignedTotalForExam > 0 ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0" : "bg-slate-200 text-slate-700 text-[9px] px-1.5 py-0"}>
+                <Badge className={assignedTotalForExam > 0 ? "bg-emerald-100 text-emerald-800 text-[9px] px-1.5 py-0.5" : "bg-slate-200 text-slate-700 text-[9px] px-1.5 py-0.5"}>
                   {assignedTotalForExam} Joined
                 </Badge>
               </div>
@@ -1051,7 +1405,7 @@ export const CodingQuestionBank: React.FC = () => {
                       Swal.fire("Share Exam Code", `Students join using code: ${selectedExam.examCode}`, "info");
                     }
                   }}
-                  className="h-8 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold gap-1 px-2"
+                  className="h-8 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold gap-1 px-2 whitespace-nowrap"
                 >
                   <Copy className="h-3 w-3 shrink-0" />
                   <span className="truncate">{selectedExam ? selectedExam.examCode : "Select"}</span>
@@ -1064,7 +1418,7 @@ export const CodingQuestionBank: React.FC = () => {
                     if (!selectedExam) return;
                     navigate(`/coding-exam/${selectedExam._id}`);
                   }}
-                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold gap-1 px-2"
+                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold gap-1 px-2 whitespace-nowrap"
                   title="Launch this coding exam as a student to test compiler & workflow"
                 >
                   <Play className="h-3 w-3 fill-current shrink-0" />
@@ -1074,9 +1428,9 @@ export const CodingQuestionBank: React.FC = () => {
             </div>
 
             {/* Step 4 */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col justify-between gap-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-black uppercase text-emerald-700">Step 4 • Monitor &amp; Rules</span>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-col justify-between gap-2">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-black uppercase text-emerald-700">4 • Monitor &amp; Rules</span>
                 <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
               </div>
               <div className="grid grid-cols-2 gap-1.5">
@@ -1086,18 +1440,20 @@ export const CodingQuestionBank: React.FC = () => {
                   variant="outline"
                   disabled={!targetExamId}
                   onClick={() => handleOpenSettings("scoring")}
-                  className="h-8 text-[11px] font-bold gap-1 bg-white px-2"
+                  className="h-8 text-[11px] font-bold gap-1 bg-white px-2 whitespace-nowrap"
                 >
-                  <SlidersHorizontal className="h-3 w-3 text-indigo-600" /> Rules
+                  <SlidersHorizontal className="h-3 w-3 text-indigo-600 shrink-0" />
+                  <span>Rules</span>
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   disabled={!targetExamId}
                   onClick={() => setLiveMonitorOpen(true)}
-                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold gap-1 px-2"
+                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold gap-1 px-2 whitespace-nowrap"
                 >
-                  <Activity className="h-3 w-3" /> Live
+                  <Activity className="h-3 w-3 shrink-0" />
+                  <span>Live</span>
                 </Button>
               </div>
             </div>
@@ -1872,6 +2228,237 @@ export const CodingQuestionBank: React.FC = () => {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Live One-by-One Coding Scorecard Mail Dispatch Modal */}
+      {mailModal.open && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden text-left">
+            <div className="flex items-center justify-between px-6 py-4 bg-slate-900 text-white border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                {mailModal.sending ? (
+                  <Loader2 className="h-5 w-5 text-blue-400 animate-spin" />
+                ) : mailModal.failedCount > 0 ? (
+                  <AlertTriangle className="h-5 w-5 text-amber-400" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                )}
+                <div>
+                  <h3 className="text-sm font-black">{mailModal.title}</h3>
+                  <p className="text-[11px] text-slate-400">{mailModal.subtitle}</p>
+                </div>
+              </div>
+              <Badge className="bg-blue-500/20 text-blue-200 border border-blue-400/30 font-mono text-xs">
+                {mailModal.processed} / {mailModal.total}
+              </Badge>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+                  <span>
+                    {mailModal.sending
+                      ? "Sending coding scorecard emails sequentially..."
+                      : mailModal.stopped
+                        ? "Mail dispatch stopped by admin"
+                        : "Mail delivery log"}
+                  </span>
+                  <span>
+                    {mailModal.total > 0
+                      ? Math.round((mailModal.processed / mailModal.total) * 100)
+                      : 0}
+                    %
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-300"
+                    style={{
+                      width: `${
+                        mailModal.total > 0
+                          ? Math.round((mailModal.processed / mailModal.total) * 100)
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "all" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "all"
+                        ? "bg-slate-800 text-white border-slate-800"
+                        : "bg-white text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    All: {mailModal.total}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "success" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "success"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    }`}
+                  >
+                    Sent: {mailModal.successCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "failed" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "failed"
+                        ? "bg-red-600 text-white border-red-600"
+                        : "bg-red-50 text-red-700 border-red-200"
+                    }`}
+                  >
+                    Failed: {mailModal.failedCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "remaining" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "remaining"
+                        ? "bg-blue-600 text-white border-blue-600"
+                        : "bg-blue-50 text-blue-700 border-blue-200"
+                    }`}
+                  >
+                    Remaining: {Math.max(0, mailModal.total - mailModal.successCount)}
+                  </button>
+                </div>
+              </div>
+
+              {mailModal.sending && mailModal.currentEmail && (
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center gap-3">
+                  <Loader2 className="h-5 w-5 text-blue-600 animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-extrabold text-blue-900 uppercase">
+                      Sending ({mailModal.processed + 1} of {mailModal.total})
+                    </div>
+                    <div className="text-xs font-bold text-slate-800 truncate">
+                      {mailModal.currentName}{" "}
+                      <span className="font-mono text-[11px] text-blue-700">
+                        ({mailModal.currentEmail})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {mailModal.items
+                  .map((it, idx) => ({ it, idx }))
+                  .filter(({ it }) => {
+                    if (mailModal.filter === "success") return it.status === "success";
+                    if (mailModal.filter === "failed") return it.status === "failed";
+                    if (mailModal.filter === "remaining") return it.status === "queued" || it.status === "sending";
+                    return true;
+                  })
+                  .map(({ it, idx }) => (
+                    <div
+                      key={`${it.attemptId}-${idx}`}
+                      className={`px-3 py-2 flex items-center justify-between gap-3 text-xs ${
+                        it.status === "sending" ? "bg-blue-50/70" : "bg-white"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-slate-800 truncate">
+                          <span className="text-[10px] font-mono text-slate-400 mr-1.5">#{idx + 1}</span>
+                          {it.candidateName}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 truncate">
+                          {it.candidateEmail} • {it.examCode}
+                        </div>
+                        {it.error && <div className="text-[10px] text-red-600 mt-0.5">{it.error}</div>}
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        {it.score !== undefined && it.maxScore !== undefined && (
+                          <span className="font-mono text-[11px] font-bold text-slate-700">
+                            {it.score}/{it.maxScore}
+                          </span>
+                        )}
+                        {it.status === "sending" && (
+                          <Badge className="bg-blue-100 text-blue-700 text-[10px] gap-1">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Sending
+                          </Badge>
+                        )}
+                        {it.status === "success" && (
+                          <Badge className="bg-emerald-100 text-emerald-800 text-[10px] gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Sent
+                          </Badge>
+                        )}
+                        {it.status === "failed" && (
+                          <Badge className="bg-red-100 text-red-800 text-[10px] gap-1">
+                            <XCircle className="h-3 w-3" /> Failed
+                          </Badge>
+                        )}
+                        {it.status === "queued" && (
+                          <Badge className="bg-slate-100 text-slate-500 text-[10px] gap-1">
+                            <Clock className="h-3 w-3" /> Pending
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                {mailModal.sending ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      mailAbortRef.current = true;
+                    }}
+                    className="text-xs font-bold rounded-xl"
+                  >
+                    Stop Sending
+                  </Button>
+                ) : (
+                  <>
+                    {mailModal.items.some((it) => it.status === "failed" || it.status === "queued") && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          const pendingTargets = mailModal.items
+                            .filter((it) => it.status === "failed" || it.status === "queued")
+                            .map((it) => ({
+                              attemptId: it.attemptId,
+                              candidateName: it.candidateName,
+                              candidateEmail: it.candidateEmail,
+                              examCode: it.examCode,
+                            }));
+                          runCodingMailDispatch(
+                            pendingTargets,
+                            "Retrying Pending & Failed Scorecards",
+                            "Dispatching coding reports one-by-one"
+                          );
+                        }}
+                        className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl gap-1.5"
+                      >
+                        <Mail className="h-3.5 w-3.5" /> Send Pending / Retry (
+                        {mailModal.items.filter((it) => it.status === "failed" || it.status === "queued").length})
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setMailModal((prev) => ({ ...prev, open: false }))}
+                      className="text-xs font-bold rounded-xl"
+                    >
+                      Close
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

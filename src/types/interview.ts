@@ -118,6 +118,13 @@ export interface InterviewTemplateItem {
   allowedAttempts: number;
   isEnabled: boolean;
   allowCodeJoin: boolean;
+  isResultReleased?: boolean;
+  resultReleasedAt?: string | null;
+  mailStats?: {
+    totalResults: number;
+    emailedCount: number;
+    pendingCount: number;
+  };
   status: "draft" | "published" | "archived";
   createdBy?: string;
   createdAt?: string;
@@ -216,10 +223,10 @@ export interface InterviewReportPayload {
   candidateName?: string;
   candidateEmail?: string;
   registerId?: string;
-  totalScore: number;
-  maxScore: number;
+  totalScore: number | null;
+  maxScore: number | null;
   passingMarks: number;
-  percentage: number;
+  percentage: number | null;
   passed: boolean;
   questionsTotal: number;
   questionsAnswered: number;
@@ -233,6 +240,11 @@ export interface InterviewReportPayload {
   overallFeedback: string;
   questionWiseResults: InterviewQuestionReportRow[];
   isReleasedToCandidate?: boolean;
+  isEmailed?: boolean;
+  emailedAt?: string | null;
+  emailError?: string;
+  isQaTestAttempt?: boolean;
+  statusMessage?: string;
   generatedAt: string;
 }
 
@@ -338,6 +350,7 @@ export interface InterviewSessionStatePayload {
     constructiveFeedback: string;
     improvementSuggestions?: string[];
   };
+  resultPendingRelease?: boolean;
   report?: InterviewReportPayload;
 }
 
@@ -403,7 +416,16 @@ export interface InterviewAnalyticsOverviewPayload {
   topicPerformance: InterviewTopicPerformanceItem[];
   questionAnalytics: InterviewQuestionAnalyticsItem[];
   candidateReports: InterviewReportPayload[];
-  templates: Array<{ _id: string; title: string; interviewCode: string; category: string }>;
+  templates: Array<{
+    _id: string;
+    title: string;
+    interviewCode: string;
+    category: string;
+    isResultReleased?: boolean;
+    resultReleasedAt?: string | null;
+    totalReports?: number;
+    emailedCount?: number;
+  }>;
   categories: string[];
 }
 

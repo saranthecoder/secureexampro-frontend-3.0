@@ -88,8 +88,8 @@ const assessmentFormats = [
   {
     icon: Layers,
     tag: "Panel Share",
-    title: "Set-Wise Paper Code Sharing",
-    desc: "Controlled in-panel Set A/B/C/D distribution with automated timer or administrator close.",
+    title: "Set-Wise NotePad Code Sharing",
+    desc: "Controlled in-panel Set A/B/C/D NotePad Code distribution with automated timer, notepad coding, and backend compiler evaluation.",
     accent: "text-purple-600 bg-purple-50 border-purple-100",
   },
   {

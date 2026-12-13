@@ -3,12 +3,20 @@ import { useNavigate } from "react-router-dom";
 import Swal from "sweetalert2";
 import BASE_URL from "@/config/api";
 import axiosInstance from "@/config/axiosClient";
-import { codingApi, ensureStudentCodingToken, getCodingToken } from "@/services/codingApi";
+import {
+  codingApi,
+  ensureAdminCodingSession,
+  ensureStudentCodingToken,
+  getCodingToken,
+  isCodingTokenValid,
+} from "@/services/codingApi";
 import { interviewApi } from "@/services/interviewApi";
+import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { CardListSkeleton } from "@/components/ui/SkeletonPresets";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Play,
   RotateCcw,
@@ -26,6 +34,7 @@ import {
 
 interface StudentExamSimulatorTabProps {
   standardAndPaperExams: any[];
+  loadingParent?: boolean;
   onRefreshParent?: () => void;
 }
 
@@ -36,17 +45,25 @@ const isPaperCodeType = (type?: string) =>
 
 export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = ({
   standardAndPaperExams,
+  loadingParent = false,
   onRefreshParent,
 }) => {
   const navigate = useNavigate();
+  const { user: authUser } = useAuth();
 
   const currentUser = useMemo(() => {
+    if (authUser?.email) return authUser;
     try {
-      return JSON.parse(localStorage.getItem("user") || "{}");
+      const stored = JSON.parse(localStorage.getItem("user") || "{}");
+      if (stored?.email) return stored;
     } catch {
-      return {};
+      // ignore
     }
-  }, []);
+    if (localStorage.getItem("coreAdmin") === "true") {
+      return { email: "coreadmin@secureexam.com", name: "Core System Admin", role: "admin" };
+    }
+    return {};
+  }, [authUser]);
 
   const [examCodeInput, setExamCodeInput] = useState("");
   const [joinLoading, setJoinLoading] = useState(false);
@@ -54,8 +71,8 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
 
   const [category, setCategory] = useState<SimulatorCategory>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [loadingModules, setLoadingModules] = useState(false);
-  const [hasCodingToken, setHasCodingToken] = useState(!!getCodingToken());
+  const [loadingModules, setLoadingModules] = useState(true);
+  const [hasCodingToken, setHasCodingToken] = useState(() => isCodingTokenValid(getCodingToken()));
 
   const [codingExams, setCodingExams] = useState<any[]>([]);
   const [interviewTemplates, setInterviewTemplates] = useState<any[]>([]);
@@ -64,16 +81,37 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
   const loadModuleDrives = useCallback(async () => {
     setLoadingModules(true);
     try {
-      await interviewApi.ensureAdminSession();
-      const tokenPresent = !!getCodingToken();
-      setHasCodingToken(tokenPresent);
-      if (tokenPresent) {
-        const [codingRes, ivRes] = await Promise.all([
-          codingApi.listAdminExams().catch(() => ({ exams: [] })),
-          interviewApi.listTemplates().catch(() => ({ templates: [] })),
-        ]);
-        setCodingExams(Array.isArray(codingRes?.exams) ? codingRes.exams : []);
-        setInterviewTemplates(Array.isArray(ivRes?.templates) ? ivRes.templates : []);
+      let ok = await ensureAdminCodingSession();
+      if (!ok) {
+        ok = await ensureAdminCodingSession(true);
+      }
+      setHasCodingToken(ok || isCodingTokenValid(getCodingToken()));
+      if (ok || isCodingTokenValid(getCodingToken())) {
+        try {
+          const [codingRes, ivRes] = await Promise.all([
+            codingApi.listAdminExams(),
+            interviewApi.listTemplates(),
+          ]);
+          setCodingExams(Array.isArray(codingRes?.exams) ? codingRes.exams : []);
+          setInterviewTemplates(Array.isArray(ivRes?.templates) ? ivRes.templates : []);
+        } catch (firstErr: any) {
+          if (firstErr?.response?.status === 401 && (await ensureAdminCodingSession(true))) {
+            const [codingRes, ivRes] = await Promise.all([
+              codingApi.listAdminExams().catch(() => ({ exams: [] })),
+              interviewApi.listTemplates().catch(() => ({ templates: [] })),
+            ]);
+            setCodingExams(Array.isArray(codingRes?.exams) ? codingRes.exams : []);
+            setInterviewTemplates(Array.isArray(ivRes?.templates) ? ivRes.templates : []);
+            setHasCodingToken(true);
+          } else {
+            const [codingRes, ivRes] = await Promise.all([
+              codingApi.listAdminExams().catch(() => ({ exams: [] })),
+              interviewApi.listTemplates().catch(() => ({ templates: [] })),
+            ]);
+            setCodingExams(Array.isArray(codingRes?.exams) ? codingRes.exams : []);
+            setInterviewTemplates(Array.isArray(ivRes?.templates) ? ivRes.templates : []);
+          }
+        }
       }
     } catch (err) {
       console.error("Failed to load QA test drives:", err);
@@ -395,7 +433,7 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
             </Badge>
           </div>
           <p className="text-xs text-slate-300 max-w-2xl">
-            Attend any assessment, paper code set, Java coding round, or Saru AI Voice interview exactly as a student experiences it — without logging out of Admin ({currentUser?.email || "admin"}).
+            Attend any assessment, NotePad Code set, Java coding round, or Saru AI Voice interview exactly as a student experiences it — without logging out of Admin ({currentUser?.email || "admin"}).
           </p>
         </div>
 
@@ -435,7 +473,7 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
                 1. Simulate Student Join by Access Code
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Enter any Standard Assessment, Paper Code, Coding Exam, or AI Interview code (e.g. JAVAHR01).
+                Enter any Standard Assessment, NotePad Code, Coding Exam, or AI Interview code (e.g. JAVAHR01).
               </p>
             </div>
           </div>
@@ -505,30 +543,38 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
       {/* Directory Filter Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ["all", `All Drives (${standardList.length + paperCodeList.length + codingExams.length + interviewTemplates.length})`],
-                ["standard", `Assessments (${standardList.length})`],
-                ["paper_code", `Paper Code (${paperCodeList.length})`],
-                ["coding", `Coding Platform (${codingExams.length})`],
-                ["interview", `AI Interviews (${interviewTemplates.length})`],
-              ] as [SimulatorCategory, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setCategory(key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                  category === key
-                    ? "bg-slate-900 text-white shadow-xs"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {loadingModules || loadingParent ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[110, 120, 115, 130, 115].map((w, idx) => (
+                <Skeleton key={idx} className="h-8 rounded-lg" style={{ width: `${w}px` }} />
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ["all", `All Drives (${standardList.length + paperCodeList.length + codingExams.length + interviewTemplates.length})`],
+                  ["standard", `Assessments (${standardList.length})`],
+                  ["paper_code", `NotePad Code (${paperCodeList.length})`],
+                  ["coding", `Coding Platform (${codingExams.length})`],
+                  ["interview", `AI Interviews (${interviewTemplates.length})`],
+                ] as [SimulatorCategory, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setCategory(key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    category === key
+                      ? "bg-slate-900 text-white shadow-xs"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="relative w-full md:w-64">
             <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
@@ -541,8 +587,17 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
           </div>
         </div>
 
-        {loadingModules ? (
-          <CardListSkeleton count={4} />
+        {loadingModules || loadingParent ? (
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Skeleton className="h-4 w-48 rounded" />
+              <CardListSkeleton count={3} />
+            </div>
+            <div className="space-y-2">
+              <Skeleton className="h-4 w-44 rounded" />
+              <CardListSkeleton count={2} />
+            </div>
+          </div>
         ) : (
           <div className="space-y-4">
             {/* Standard Assessments */}
@@ -595,14 +650,14 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
               </div>
             )}
 
-            {/* Paper Code Drives */}
+            {/* NotePad Code Drives */}
             {(category === "all" || category === "paper_code") && (
               <div className="space-y-2">
                 <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-purple-700">
-                  <Layers className="h-3.5 w-3.5" /> Paper Code Drives ({filteredPaper.length})
+                  <Layers className="h-3.5 w-3.5" /> NotePad Code Drives ({filteredPaper.length})
                 </div>
                 {filteredPaper.length === 0 ? (
-                  <p className="text-xs text-slate-400 py-2">No Paper Code drives found.</p>
+                  <p className="text-xs text-slate-400 py-2">No NotePad Code drives found.</p>
                 ) : (
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                     {filteredPaper.map((ex) => (
@@ -634,7 +689,7 @@ export const StudentExamSimulatorTab: React.FC<StudentExamSimulatorTabProps> = (
                             onClick={() => handleLaunchStandardOrPaper(ex.examCode)}
                             className="h-8 px-3 text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white gap-1"
                           >
-                            <Play className="h-3 w-3 fill-current" /> Attend Paper View
+                            <Play className="h-3 w-3 fill-current" /> Attend NotePad Code
                           </Button>
                         </div>
                       </div>

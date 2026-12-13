@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Lock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -84,6 +85,8 @@ export const InterviewSessionPage: React.FC = () => {
   const [micTestPassed, setMicTestPassed] = useState(false);
   const [micTestError, setMicTestError] = useState<string | null>(null);
   const [speakerTestDone, setSpeakerTestDone] = useState(false);
+  const [speakerConfirmed, setSpeakerConfirmed] = useState(false);
+  const [rulesConfirmed, setRulesConfirmed] = useState(false);
   const micTestStreamRef = useRef<MediaStream | null>(null);
   const micTestTimerRef = useRef<number | null>(null);
   const micTestCtxRef = useRef<AudioContext | null>(null);
@@ -193,13 +196,14 @@ export const InterviewSessionPage: React.FC = () => {
     }
     setMicTestError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setMicTestError("Microphone API unavailable in this browser.");
+      setMicTestError("Microphone API unavailable in this browser. Please use a modern browser over HTTPS or localhost.");
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       micTestStreamRef.current = stream;
       setMicTesting(true);
+      setMicTestPassed(false);
 
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) {
@@ -211,6 +215,8 @@ export const InterviewSessionPage: React.FC = () => {
         src.connect(analyser);
         const buf = new Uint8Array(analyser.frequencyBinCount);
         const startTs = Date.now();
+        let speechFrames = 0;
+        let detectedPassedAt: number | null = null;
 
         micTestTimerRef.current = window.setInterval(() => {
           analyser.getByteTimeDomainData(buf);
@@ -221,9 +227,21 @@ export const InterviewSessionPage: React.FC = () => {
           }
           const rms = Math.sqrt(sum / buf.length);
           setMicTestLevel(Math.min(1, rms * 6));
-          if (rms > 0.015) setMicTestPassed(true);
-          if (Date.now() - startTs > 6000) {
-            setMicTestPassed(true);
+          if (rms > 0.015) {
+            speechFrames += 1;
+            if (speechFrames >= 2 && detectedPassedAt === null) {
+              detectedPassedAt = Date.now();
+              setMicTestPassed(true);
+            }
+          }
+          if (detectedPassedAt !== null && Date.now() - detectedPassedAt > 900) {
+            stopHardwareMicTest();
+            return;
+          }
+          if (Date.now() - startTs > 7000) {
+            if (detectedPassedAt === null) {
+              setMicTestError("No voice input detected yet. Check that your microphone isn't muted, speak 'Hello Saru', and click Test Microphone again.");
+            }
             stopHardwareMicTest();
           }
         }, 100);
@@ -233,31 +251,39 @@ export const InterviewSessionPage: React.FC = () => {
       }
     } catch (err: any) {
       stopHardwareMicTest();
-      setMicTestError(err?.message || "Microphone access denied. Check browser permissions.");
+      setMicTestError(
+        err?.name === "NotAllowedError"
+          ? "Microphone permission was denied. Click the lock/camera icon in your browser address bar, set Microphone to Allow, then re-test."
+          : err?.message || "Microphone unavailable. Check your device settings and retry."
+      );
     }
   };
 
-  const handleTestSpeakerBeep = () => {
+  const handleTestSpeakerAndVoice = () => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtx) {
         const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(523.25, ctx.currentTime);
-        gain.gain.setValueAtTime(0.08, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.36);
-        window.setTimeout(() => ctx.close().catch(() => {}), 500);
+        const now = ctx.currentTime;
+        [523.25, 659.25].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+          gain.gain.setValueAtTime(0.06, now + idx * 0.14);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.25);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.14);
+          osc.stop(now + idx * 0.14 + 0.26);
+        });
+        window.setTimeout(() => ctx.close().catch(() => {}), 700);
       }
-      setSpeakerTestDone(true);
     } catch {
-      setSpeakerTestDone(true);
+      // Proceed cleanly to Saru's voice check
     }
+    setSpeakerTestDone(true);
+    playInstructionsAudio();
   };
 
   // Auto-play AI interviewer audio once for every new prompt / transition / clarification / follow-up / closing
@@ -314,8 +340,9 @@ export const InterviewSessionPage: React.FC = () => {
 
   const playInstructionsAudio = () => {
     if (!eligibility?.interview?._id) return;
+    setSpeakerTestDone(true);
     const iv = eligibility.interview;
-    const text = `Welcome to the ${iv.title} interview. ${iv.instructions || ""}`;
+    const text = `Hello! I am Saru, your technical interviewer. Welcome to the ${iv.title} interview. ${iv.instructions || ""}`;
     tts.playStream(
       (signal) => interviewApi.fetchInstructionsTtsBlob(iv._id, { accent: "en-IN" }, signal),
       text
@@ -475,102 +502,243 @@ export const InterviewSessionPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Pre-Start Microphone & Audio Output Device Check */}
-            <div className="p-4 rounded-xl bg-slate-950 border border-indigo-500/30 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold uppercase text-indigo-300 flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                  Pre-Interview Microphone &amp; Audio Check
-                </div>
-                {(micTestPassed || speakerTestDone) && (
-                  <Badge className="bg-emerald-500/20 text-emerald-300 border-emerald-400/30 text-[10px]">
-                    Hardware Checked
-                  </Badge>
-                )}
-              </div>
+            {/* Guided Pre-Interview Microphone, Audio & Readiness Check */}
+            {(() => {
+              const completedStepsCount =
+                (micTestPassed ? 1 : 0) + (speakerConfirmed ? 1 : 0) + (rulesConfirmed ? 1 : 0);
+              const allPreChecksPassed = micTestPassed && speakerConfirmed && rulesConfirmed;
+              const nextStepHint = !micTestPassed
+                ? "Step 1: Test your microphone and speak a word"
+                : !speakerConfirmed
+                  ? speakerTestDone
+                    ? "Step 2: Confirm you can hear Saru clearly"
+                    : "Step 2: Test your speaker & Saru's voice"
+                  : !rulesConfirmed
+                    ? "Step 3: Confirm environment & rules checklist"
+                    : "All readiness checks verified — Start Interview is active!";
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>Microphone Input</span>
-                    {micTestPassed && <span className="text-emerald-400 text-[10px]">Ready</span>}
+              return (
+                <>
+                  <div className="p-4 rounded-xl bg-slate-950 border border-indigo-500/30 space-y-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold uppercase text-indigo-300 flex items-center gap-1.5">
+                          <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                          Pre-Interview Setup &amp; Voice Readiness Guide
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5">{nextStepHint}</p>
+                      </div>
+                      <Badge
+                        className={`text-[10px] font-bold ${
+                          allPreChecksPassed
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/40"
+                            : "bg-amber-500/15 text-amber-200 border-amber-400/30"
+                        }`}
+                      >
+                        {completedStepsCount} / 3 Checks Passed
+                      </Badge>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* STEP 1: MICROPHONE INPUT CHECK */}
+                      <div
+                        className={`p-3 rounded-lg bg-slate-900 border space-y-2 transition-colors ${
+                          micTestPassed
+                            ? "border-emerald-500/40"
+                            : !micTestPassed
+                              ? "border-indigo-400/60 ring-1 ring-indigo-500/20"
+                              : "border-slate-800"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span className="flex items-center gap-1.5">
+                            <span className="w-4 h-4 rounded-full bg-indigo-600/40 text-indigo-200 text-[10px] flex items-center justify-center font-black">
+                              1
+                            </span>
+                            Microphone Input
+                          </span>
+                          {micTestPassed ? (
+                            <span className="text-emerald-400 text-[10px] flex items-center gap-1">
+                              <CheckCircle2 className="h-3 w-3" /> Passed
+                            </span>
+                          ) : (
+                            <span className="text-amber-300 text-[10px]">Required</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          {micTesting
+                            ? "Listening now — say \"Hello Saru\" loudly..."
+                            : micTestPassed
+                              ? "Voice input detected cleanly."
+                              : "Click below, allow mic access, and speak a word."}
+                        </p>
+                        <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-75 ${micTestPassed ? "bg-emerald-400" : "bg-cyan-400"}`}
+                            style={{ width: `${Math.round(micTestLevel * 100)}%` }}
+                          />
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={handleRunMicTest}
+                          className={`w-full h-8 text-xs font-bold border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800 ${
+                            micTesting ? "border-cyan-400/60 text-cyan-200" : ""
+                          }`}
+                        >
+                          <Mic className="h-3.5 w-3.5 mr-1.5 text-emerald-400" />
+                          {micTesting ? "Stop Mic Test" : micTestPassed ? "Re-test Microphone" : "Test Microphone"}
+                        </Button>
+                      </div>
+
+                      {/* STEP 2: SPEAKER & SARU VOICE CHECK */}
+                      <div
+                        className={`p-3 rounded-lg bg-slate-900 border space-y-2 flex flex-col justify-between transition-colors ${
+                          speakerConfirmed
+                            ? "border-emerald-500/40"
+                            : micTestPassed && !speakerConfirmed
+                              ? "border-indigo-400/60 ring-1 ring-indigo-500/20"
+                              : "border-slate-800"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span className="flex items-center gap-1.5">
+                            <span className="w-4 h-4 rounded-full bg-indigo-600/40 text-indigo-200 text-[10px] flex items-center justify-center font-black">
+                              2
+                            </span>
+                            Speaker &amp; Saru Voice
+                          </span>
+                          {speakerConfirmed ? (
+                            <span className="text-emerald-400 text-[10px] flex items-center gap-1">
+                              <CheckCircle2 className="h-3 w-3" /> Confirmed
+                            </span>
+                          ) : speakerTestDone ? (
+                            <span className="text-cyan-300 text-[10px]">Confirm below</span>
+                          ) : (
+                            <span className="text-amber-300 text-[10px]">Required</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-400 leading-snug">
+                          Play the test chime &amp; Saru&apos;s voice, then confirm your audio is clear.
+                        </p>
+                        <div className="space-y-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={handleTestSpeakerAndVoice}
+                            disabled={tts.status === "loading"}
+                            className="w-full h-8 text-xs font-bold border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800"
+                          >
+                            {tts.status === "loading" ? (
+                              <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin text-indigo-400" />
+                            ) : (
+                              <Volume2 className="h-3.5 w-3.5 mr-1.5 text-indigo-400" />
+                            )}
+                            {speakerTestDone ? "Replay Audio & Saru Voice" : "Test Audio & Saru Voice"}
+                          </Button>
+                          {speakerTestDone && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => setSpeakerConfirmed(true)}
+                              disabled={speakerConfirmed}
+                              className={`w-full h-7 text-[11px] font-bold ${
+                                speakerConfirmed
+                                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 cursor-default"
+                                  : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                              }`}
+                            >
+                              <CheckCircle2 className="h-3 w-3 mr-1" />
+                              {speakerConfirmed ? "Audio Output Confirmed" : "Yes, I Can Hear Saru Clearly"}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* STEP 3: ENVIRONMENT & RULES ACKNOWLEDGEMENT */}
+                    <label
+                      className={`flex items-start gap-2.5 p-3 rounded-lg bg-slate-900 border cursor-pointer transition-colors ${
+                        rulesConfirmed
+                          ? "border-emerald-500/40"
+                          : micTestPassed && speakerConfirmed
+                            ? "border-indigo-400/60 ring-1 ring-indigo-500/20"
+                            : "border-slate-800"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={rulesConfirmed}
+                        onChange={(e) => setRulesConfirmed(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-indigo-500 accent-emerald-500"
+                      />
+                      <span className="text-[11px] text-slate-300 leading-relaxed">
+                        <strong className="text-white">Step 3 — Final Confirmation:</strong> I have tested my microphone and Saru&apos;s audio output, I am in a quiet environment, and I am ready to begin the interview.
+                      </span>
+                    </label>
+
+                    {micTestError && (
+                      <div className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 p-2.5 rounded-lg flex items-start gap-2">
+                        <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                        <span>{micTestError}</span>
+                      </div>
+                    )}
                   </div>
-                  <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-400 transition-all duration-75"
-                      style={{ width: `${Math.round(micTestLevel * 100)}%` }}
-                    />
+
+                  {error && (
+                    <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-xs text-red-300">
+                      {error}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        tts.stop();
+                        stopHardwareMicTest();
+                        navigate(backHomePath);
+                      }}
+                      className="text-slate-300 hover:text-white"
+                    >
+                      <ArrowLeft className="h-4 w-4 mr-1.5" /> {isQaAdmin ? "Back to Admin Panel" : "Back to Portal"}
+                    </Button>
+
+                    <div className="flex items-center gap-3 ml-auto">
+                      {!eligibility.hasResumableSession && !allPreChecksPassed && (
+                        <span className="text-[11px] text-amber-300 font-medium hidden sm:inline">
+                          Complete Steps 1–3 to unlock
+                        </span>
+                      )}
+                      <Button
+                        onClick={() => {
+                          tts.stop();
+                          stopHardwareMicTest();
+                          startOrResumeInterview(false);
+                        }}
+                        disabled={loading || (!eligibility.hasResumableSession && !allPreChecksPassed)}
+                        className={`font-bold px-6 transition-all ${
+                          eligibility.hasResumableSession || allPreChecksPassed
+                            ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25"
+                            : "bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed"
+                        }`}
+                      >
+                        {loading ? (
+                          <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                        ) : eligibility.hasResumableSession || allPreChecksPassed ? (
+                          <Play className="h-4 w-4 mr-2 fill-current" />
+                        ) : (
+                          <Lock className="h-4 w-4 mr-2" />
+                        )}
+                        {eligibility.hasResumableSession ? "Resume Interview Session" : "Start Interview"}
+                      </Button>
+                    </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={handleRunMicTest}
-                    className="w-full h-8 text-xs font-bold border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800"
-                  >
-                    <Mic className="h-3.5 w-3.5 mr-1.5 text-emerald-400" />
-                    {micTesting ? "Stop Mic Test" : micTestPassed ? "Re-test Microphone" : "Test Microphone"}
-                  </Button>
-                </div>
-
-                <div className="p-3 rounded-lg bg-slate-900 border border-slate-800 space-y-2 flex flex-col justify-between">
-                  <div className="flex items-center justify-between text-xs font-bold">
-                    <span>Speaker / Audio Output</span>
-                    {speakerTestDone && <span className="text-emerald-400 text-[10px]">Played</span>}
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Verify your speakers or headphones can hear Saru clearly.
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={handleTestSpeakerBeep}
-                    className="w-full h-8 text-xs font-bold border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800"
-                  >
-                    <Volume2 className="h-3.5 w-3.5 mr-1.5 text-indigo-400" /> Test Audio Chime
-                  </Button>
-                </div>
-              </div>
-
-              {micTestError && (
-                <div className="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-500/30 p-2 rounded-lg">
-                  {micTestError}
-                </div>
-              )}
-            </div>
-
-            {error && (
-              <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-xs text-red-300">
-                {error}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between pt-2">
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  tts.stop();
-                  stopHardwareMicTest();
-                  navigate(backHomePath);
-                }}
-                className="text-slate-300 hover:text-white"
-              >
-                <ArrowLeft className="h-4 w-4 mr-1.5" /> {isQaAdmin ? "Back to Admin Panel" : "Back to Portal"}
-              </Button>
-              <Button
-                onClick={() => {
-                  tts.stop();
-                  stopHardwareMicTest();
-                  startOrResumeInterview(false);
-                }}
-                disabled={loading}
-                className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-6"
-              >
-                {loading ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Play className="h-4 w-4 mr-2" />}
-                {eligibility.hasResumableSession ? "Resume Interview Session" : "Start Interview"}
-              </Button>
-            </div>
+                </>
+              );
+            })()}
           </CardContent>
         </Card>
       </div>
@@ -641,12 +809,29 @@ export const InterviewSessionPage: React.FC = () => {
             </Button>
           </div>
 
-          {report && (
+          {report ? (
             <div className="rounded-2xl bg-slate-50 p-5 text-slate-900 shadow-xl">
               <InterviewDetailedReportView
                 report={report}
                 onDownloadPdf={(sid) => interviewApi.downloadCandidateReportPdf(sid)}
               />
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-8 text-center space-y-4 shadow-xl">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-400 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="h-7 w-7" />
+              </div>
+              <div className="space-y-1.5 max-w-lg mx-auto">
+                <h2 className="text-lg font-extrabold text-white">
+                  {wasTerminated ? "Interview Session Ended" : "Interview Completed & Submitted"}
+                </h2>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Your voice responses and transcripts ({session.answeredCount}/{session.totalQuestions} questions) have been securely saved. Detailed scores and feedback will be unlocked once released by your administrator.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-200 text-xs font-bold">
+                <Clock className="h-3.5 w-3.5" /> Results Pending Examiner Release
+              </div>
             </div>
           )}
         </div>
@@ -680,9 +865,11 @@ export const InterviewSessionPage: React.FC = () => {
       <header className="border-b border-slate-800 bg-slate-900/95 shrink-0">
         <div className="max-w-7xl mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center shrink-0">
-              <Mic className="h-4 w-4 text-white" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="SaRu AI Logo"
+              className="w-9 h-9 rounded-full object-cover shrink-0 shadow-sm"
+            />
             <div className="text-left min-w-0">
               <div className="text-sm font-bold text-white truncate">{session.title}</div>
               <div className="text-[11px] text-slate-400 truncate">
@@ -831,11 +1018,13 @@ export const InterviewSessionPage: React.FC = () => {
               allowQuestionSkip={Boolean(session.allowQuestionSkip)}
               onToggleTextFallback={() => setTextFallbackOpen((v) => !v)}
               onStartRecording={() => {
+                setTextFallbackOpen(false);
                 setAnswerStartMs(Date.now());
                 recorder.startRecording();
               }}
               onStopRecording={() => recorder.stopRecording(false)}
               onRetryRecording={() => {
+                setTextFallbackOpen(false);
                 setResponseDraft("");
                 setSttMeta({ sttSource: "text" });
                 recorder.resetForRetry().then(() => recorder.startRecording());

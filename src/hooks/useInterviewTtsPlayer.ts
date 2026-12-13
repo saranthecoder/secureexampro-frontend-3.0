@@ -50,8 +50,50 @@ export function useInterviewTtsPlayer({ onPlaybackComplete }: UseInterviewTtsPla
     };
   }, [cleanupActiveStreams]);
 
+  const selectSouthIndianFemaleVoice = useCallback((voices: SpeechSynthesisVoice[]) => {
+    const maleNames = ["rishi", "aman", "prabhat", "madhur", "hemant", "kumar", "daniel", "alex", "fred", "david", "mark", "eddy", "reed", "rocko", "grandpa", "junior"];
+    const isMale = (v: SpeechSynthesisVoice) => {
+      const lower = `${v.name} ${v.voiceURI}`.toLowerCase();
+      return maleNames.some((m) => lower.includes(m)) || /\bmale\b/.test(lower);
+    };
+
+    const priorityPatterns = [
+      "neerja",
+      "heera",
+      "veena",
+      "isha",
+      "tara",
+      "sangeeta",
+      "kavya",
+      "priya",
+      "swara",
+      "ananya",
+      "meera",
+    ];
+
+    for (const pat of priorityPatterns) {
+      const hit = voices.find((v) => v.name.toLowerCase().includes(pat) && !isMale(v));
+      if (hit) return hit;
+    }
+
+    const indianFemale = voices.find(
+      (v) => v.lang.toLowerCase().replace("_", "-").startsWith("en-in") && !isMale(v)
+    );
+    if (indianFemale) return indianFemale;
+
+    const englishFemaleNames = ["samantha", "karen", "zira", "jenny", "aria", "shelley", "sandy", "flo", "female"];
+    for (const pat of englishFemaleNames) {
+      const hit = voices.find(
+        (v) => v.lang.toLowerCase().startsWith("en") && v.name.toLowerCase().includes(pat) && !isMale(v)
+      );
+      if (hit) return hit;
+    }
+
+    return voices.find((v) => v.lang.toLowerCase().startsWith("en") && !isMale(v)) || null;
+  }, []);
+
   const speakBrowserFallback = useCallback(
-    (text: string) => {
+    async (text: string) => {
       cleanupActiveStreams();
       const myNonce = ++streamNonceRef.current;
       lastTextRef.current = text;
@@ -63,25 +105,38 @@ export function useInterviewTtsPlayer({ onPlaybackComplete }: UseInterviewTtsPla
         return;
       }
 
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = "en-US";
-      utter.rate = 0.96;
+      let voices = "getVoices" in window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+      if (voices.length === 0 && typeof window.speechSynthesis.addEventListener === "function") {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 180);
+          const onVoices = () => {
+            window.clearTimeout(timer);
+            window.speechSynthesis.removeEventListener("voiceschanged", onVoices);
+            resolve();
+          };
+          window.speechSynthesis.addEventListener("voiceschanged", onVoices, { once: true });
+        });
+        if (streamNonceRef.current !== myNonce) return;
+        voices = window.speechSynthesis.getVoices();
+      }
 
-      if ("getVoices" in window.speechSynthesis) {
-        const voices = window.speechSynthesis.getVoices();
-        const preferred =
-          voices.find((v) => v.lang === "en-IN" || v.name.includes("Rishi") || v.name.includes("Neerja")) ||
-          voices.find((v) => v.lang.startsWith("en-")) ||
-          null;
-        if (preferred) {
-          utter.voice = preferred;
-          utter.lang = preferred.lang;
-        }
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "en-IN";
+      utter.rate = 0.96;
+      utter.pitch = 1.08;
+
+      const preferred = selectSouthIndianFemaleVoice(voices);
+      if (preferred) {
+        utter.voice = preferred;
+        utter.lang = preferred.lang || "en-IN";
       }
 
       utter.onstart = () => {
         if (streamNonceRef.current !== myNonce) return;
-        setProviderMeta({ provider: "browser_speech", voice: "en-IN" });
+        setProviderMeta({
+          provider: "browser_speech",
+          voice: preferred?.name || "South Indian English (Female)",
+        });
         setStatus("playing");
       };
       utter.onend = () => {
@@ -98,7 +153,7 @@ export function useInterviewTtsPlayer({ onPlaybackComplete }: UseInterviewTtsPla
       setStatus("loading");
       window.speechSynthesis.speak(utter);
     },
-    [cleanupActiveStreams]
+    [cleanupActiveStreams, selectSouthIndianFemaleVoice]
   );
 
   const playStream = useCallback(

@@ -31,30 +31,67 @@ const AuthContext = createContext<AuthContextType | null>(null);
 import BASE_URL from "@/config/api";
 
 
+function resolveInitialAuthUser(): User | null {
+  const isCoreAdminFlag = localStorage.getItem("coreAdmin") === "true";
+  const storedUser = localStorage.getItem("user");
+  const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+
+  if (storedUser) {
+    try {
+      const parsedUser = JSON.parse(storedUser);
+      const isStaffRole = parsedUser?.role === "admin" || parsedUser?.role === "examiner";
+      if (isStaffRole || isCoreAdminFlag) {
+        if (!parsedUser.loginTimestamp) {
+          parsedUser.loginTimestamp = Date.now();
+          localStorage.setItem("user", JSON.stringify(parsedUser));
+        }
+        return parsedUser;
+      }
+      if (parsedUser.loginTimestamp && Date.now() - parsedUser.loginTimestamp < TWELVE_HOURS_MS) {
+        return parsedUser;
+      }
+      localStorage.removeItem("user");
+      return null;
+    } catch {
+      localStorage.removeItem("user");
+    }
+  }
+
+  if (isCoreAdminFlag) {
+    try {
+      const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
+      const fallbackAdmin: User = {
+        id: "coreadmin_root",
+        name: "Core System Admin",
+        email: savedAdmin.email || "coreadmin@secureexam.com",
+        role: "admin",
+        loginTimestamp: Date.now(),
+      };
+      localStorage.setItem("user", JSON.stringify(fallbackAdmin));
+      return fallbackAdmin;
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return null;
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children
 }) => {
-  const [user, setUser] = useState<User | null>(() => {
-    const storedUser = localStorage.getItem("user");
-    if (storedUser) {
-      try {
-        const parsedUser = JSON.parse(storedUser);
-        const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
-        if (parsedUser.loginTimestamp && (Date.now() - parsedUser.loginTimestamp < TWELVE_HOURS_MS)) {
-          return parsedUser;
-        } else {
-          localStorage.removeItem("user");
-        }
-      } catch (err) {
-        localStorage.removeItem("user");
-      }
-    }
-    return null;
-  });
+  const [user, setUser] = useState<User | null>(() => resolveInitialAuthUser());
 
-  // Verify 12-hour expiration on interval
+  // Verify 12-hour expiration on interval for student sessions (keep active Core Admin / Examiner QA sessions alive)
   useEffect(() => {
     if (!user || !user.loginTimestamp) return;
+    if (
+      localStorage.getItem("coreAdmin") === "true" ||
+      user.role === "admin" ||
+      user.role === "examiner"
+    ) {
+      return;
+    }
     const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
     const checkExpiry = () => {
       if (Date.now() - user.loginTimestamp! >= TWELVE_HOURS_MS) {
@@ -134,6 +171,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const logout = useCallback(() => {
     setUser(null);
     localStorage.removeItem("user");
+    localStorage.removeItem("coreAdmin");
     clearCodingToken();
     try {
       sessionStorage.removeItem("sepCodingTabSessionId");

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { interviewApi } from "@/services/interviewApi";
+import { ensureStudentCodingToken } from "@/services/codingApi";
 import {
   InterviewConversationState,
   InterviewEligibilityPayload,
@@ -36,6 +37,7 @@ export function useInterviewEngine(templateId?: string) {
     setLoading(true);
     setError(null);
     try {
+      await ensureStudentCodingToken();
       const data = await interviewApi.getEligibility(templateId);
       setEligibility(data);
     } catch (err: any) {
@@ -56,6 +58,7 @@ export function useInterviewEngine(templateId?: string) {
       setError(null);
       setConcurrentConflict(false);
       try {
+        await ensureStudentCodingToken();
         const payload = await interviewApi.startOrResumeSession(templateId, forceTakeover);
         setSession(payload);
         syncClockFromSession(payload);

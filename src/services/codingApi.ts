@@ -40,6 +40,69 @@ export function clearCodingToken() {
   localStorage.removeItem(CODING_TOKEN_KEY);
 }
 
+export function isCodingTokenValid(token?: string | null): boolean {
+  if (!token) return false;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    if (!payload?.exp) return false;
+    return payload.exp * 1000 > Date.now() + 10000;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureAdminCodingSession(forceRefresh = false): Promise<boolean> {
+  const existing = getCodingToken();
+  if (!forceRefresh && isCodingTokenValid(existing)) {
+    return true;
+  }
+
+  // 1. Try cryptographic signature-verified refresh if any previous token exists
+  if (existing) {
+    try {
+      const res = await axiosInstance.post(
+        "/coding/auth/refresh",
+        {},
+        { headers: { Authorization: `Bearer ${existing}` } }
+      );
+      if (res.data?.token) {
+        setCodingToken(res.data.token);
+        return true;
+      }
+    } catch {
+      // Fall through to adminCredentials check
+    }
+  }
+
+  // 2. Fallback for logged-in Core Admin session using saved adminCredentials
+  try {
+    const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
+    const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
+    if (
+      localStorage.getItem("coreAdmin") === "true" ||
+      storedUser?.role === "admin" ||
+      storedUser?.email === "coreadmin@secureexam.com"
+    ) {
+      const res = await axiosInstance.post("/coding/auth/token", {
+        email: savedAdmin.email || storedUser.email || "coreadmin@secureexam.com",
+        password: savedAdmin.password || "Secure@123",
+      });
+      if (res.data?.token) {
+        setCodingToken(res.data.token);
+        return true;
+      }
+    }
+  } catch {
+    // Ignore if admin changed password or isn't coreadmin
+  }
+
+  return isCodingTokenValid(getCodingToken());
+}
+
 function authHeaders(withSession = false) {
   const token = getCodingToken();
   return {
@@ -49,30 +112,38 @@ function authHeaders(withSession = false) {
 }
 
 export async function ensureStudentCodingToken(forceRefresh = false): Promise<string | null> {
-  if (!forceRefresh) {
-    const existing = getCodingToken();
-    if (existing) return existing;
+  const existing = getCodingToken();
+  if (!forceRefresh && isCodingTokenValid(existing)) {
+    return existing;
   }
+
+  let parsedUser: any = null;
   try {
     const rawUser = localStorage.getItem("user");
-    if (!rawUser) return null;
-    const u = JSON.parse(rawUser);
-    if (u?.role === "admin") {
-      const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
-      const res = await codingApi.issueToken({
-        email: savedAdmin.email || u.email || "coreadmin@secureexam.com",
-        password: savedAdmin.password || "Secure@123",
-      });
-      return res?.token || getCodingToken();
-    }
-    if (u?.role !== "student") return getCodingToken();
-    const reg = u.registerId || u.rollNumber;
-    if (!u.pin || (!reg && !u.email)) return null;
+    parsedUser = rawUser ? JSON.parse(rawUser) : null;
+  } catch {
+    parsedUser = null;
+  }
+
+  const isCoreAdminFlag = localStorage.getItem("coreAdmin") === "true";
+  if (
+    isCoreAdminFlag ||
+    parsedUser?.role === "admin" ||
+    parsedUser?.role === "examiner"
+  ) {
+    const ok = await ensureAdminCodingSession(forceRefresh);
+    if (ok) return getCodingToken();
+  }
+
+  try {
+    if (!parsedUser || parsedUser?.role !== "student") return getCodingToken();
+    const reg = parsedUser.registerId || parsedUser.rollNumber;
+    if (!parsedUser.pin || (!reg && !parsedUser.email)) return null;
     const res = await codingApi.issueToken({
       registerId: reg,
       rollNumber: reg,
-      email: u.email,
-      pin: String(u.pin),
+      email: parsedUser.email,
+      pin: String(parsedUser.pin),
     });
     return res?.token || getCodingToken();
   } catch {
@@ -481,6 +552,71 @@ export const codingApi = {
     const res = await axiosInstance.get(`/coding/admin/reports/attempts/${attemptId}`, {
       headers: authHeaders(),
     });
+    return res.data;
+  },
+
+  async evaluateAdminAttempt(attemptId: string): Promise<{
+    success: boolean;
+    summary: {
+      attemptId: string;
+      candidateName: string;
+      candidateEmail: string;
+      registerId: string;
+      examCode: string;
+      totalScore: number;
+      maxScore: number;
+      percentage: number;
+      totalTestCases: number;
+      passedTestCases: number;
+      failedTestCases: number;
+      questionsAttempted: number;
+      questionsPassed: number;
+      questionsFailed: number;
+      lastEvaluatedAt: string;
+    };
+  }> {
+    const res = await axiosInstance.post(
+      `/coding/admin/attempts/${attemptId}/evaluate`,
+      {},
+      { headers: authHeaders() }
+    );
+    return res.data;
+  },
+
+  async toggleCodingResultRelease(
+    examId: string,
+    isResultReleased?: boolean
+  ): Promise<{
+    success: boolean;
+    examId: string;
+    examCode: string;
+    title: string;
+    isResultReleased: boolean;
+    resultReleasedAt?: string | null;
+  }> {
+    const res = await axiosInstance.post(
+      `/coding/admin/exams/${examId}/release-results`,
+      typeof isResultReleased === "boolean" ? { isResultReleased } : {},
+      { headers: authHeaders() }
+    );
+    return res.data;
+  },
+
+  async sendCodingReportEmail(attemptId: string): Promise<{
+    success: boolean;
+    attemptId: string;
+    recipient: string;
+    isEmailed: boolean;
+    emailedAt: string;
+    examCode: string;
+    totalScore: number;
+    maxScore: number;
+  }> {
+    const res = await axiosInstance.post(
+      `/coding/admin/attempts/${attemptId}/send-email`,
+      {},
+      { headers: authHeaders() }
+    );
     return res.data;
   },
 

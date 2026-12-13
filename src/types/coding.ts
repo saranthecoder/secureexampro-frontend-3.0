@@ -64,6 +64,13 @@ export interface CodingExamSummary {
   status: "draft" | "published" | "archived";
   totalMarks: number;
   questionsPerCandidate?: number;
+  isResultReleased?: boolean;
+  resultReleasedAt?: string | null;
+  mailStats?: {
+    totalResults: number;
+    emailedCount: number;
+    pendingCount: number;
+  };
   questionIds?: string[];
   assignedCandidates?: string[];
   assignedRegisterIds?: string[];
@@ -106,6 +113,7 @@ export interface CodingExamSettings {
   maxRunAttemptsPerMinute: number;
   showSampleDetails: boolean;
   showHiddenPassCountOnly: boolean;
+  showScoresToCandidate?: boolean;
   autoSubmitOnTimeUp: boolean;
   autoDisqualifyOnMaxViolations: boolean;
   requireAdminSubmitApproval?: boolean;
@@ -254,21 +262,23 @@ export interface CodingSubmissionRecord {
   sampleTotal: number;
   hiddenPassed: number;
   hiddenTotal: number;
-  scoreAwarded: number;
-  maxMarks: number;
+  scoreAwarded: number | null;
+  maxMarks: number | null;
   createdAt: string;
 }
 
 export interface CodingSubmissionSummary {
+  scoresHidden?: boolean;
+  submittedOnly?: boolean;
   totalTestCases: number;
   passedTestCases: number;
   failedTestCases: number;
   executionTimeMs: number;
   memoryKb: number;
-  verdict: "AC" | "WA" | "CE" | "TLE" | "MLE" | "RE" | "IE";
+  verdict: "AC" | "WA" | "CE" | "TLE" | "MLE" | "RE" | "IE" | "SAVED";
   verdictLabel: string;
-  scoreAwarded: number;
-  maxMarks: number;
+  scoreAwarded: number | null;
+  maxMarks: number | null;
 }
 
 export interface CodingHeartbeatPayload {
@@ -282,7 +292,8 @@ export interface CodingHeartbeatPayload {
   autoSubmitted: boolean;
   submitUnlocked?: boolean;
   requireAdminSubmitApproval?: boolean;
-  totalScore: number;
+  scoresHidden?: boolean;
+  totalScore: number | null;
   maxScore: number;
   lastSavedAt?: string | null;
   lastActiveQuestionId?: string | null;
@@ -333,6 +344,15 @@ export interface CodingCandidateResultRow {
   questionsAttempted: number;
   questionsPassed: number;
   questionsFailed: number;
+  totalTestCases?: number;
+  passedTestCases?: number;
+  failedTestCases?: number;
+  lastEvaluatedAt?: string | null;
+  isResultReleased?: boolean;
+  isEmailed?: boolean;
+  emailedAt?: string | null;
+  emailError?: string;
+  isQaTestAttempt?: boolean;
   completionStatus: string;
   submissionMode: string;
   passedOverall: boolean;
@@ -418,7 +438,15 @@ export interface CodingReportsOverviewPayload {
     }>;
   };
   filterOptions: {
-    exams: Array<{ _id: string; examCode: string; title: string }>;
+    exams: Array<{
+      _id: string;
+      examCode: string;
+      title: string;
+      isResultReleased?: boolean;
+      resultReleasedAt?: string | null;
+      totalResults?: number;
+      emailedCount?: number;
+    }>;
     batches: string[];
   };
 }
@@ -444,6 +472,8 @@ export interface CodingDetailedCandidateReportPayload {
     totalMarks: number;
     scoringMode: string;
     submissionAggregation: string;
+    isResultReleased?: boolean;
+    resultReleasedAt?: string | null;
   };
   attempt: {
     _id: string;
@@ -455,6 +485,13 @@ export interface CodingDetailedCandidateReportPayload {
     totalScore: number;
     maxScore: number;
     percentage: number;
+    totalTestCases?: number;
+    passedTestCases?: number;
+    failedTestCases?: number;
+    lastEvaluatedAt?: string | null;
+    isEmailed?: boolean;
+    emailedAt?: string | null;
+    emailError?: string;
     violationCount: number;
     flaggedForReview: boolean;
     flagReason: string;
@@ -469,6 +506,25 @@ export interface CodingDetailedCandidateReportPayload {
     awardedScore: number;
     bestVerdict: string;
     submissionsCount: number;
+    passedCases?: number;
+    failedCases?: number;
+    totalCases?: number;
+    testCaseBreakdown?: Array<{
+      caseNumber: number;
+      testCaseId: string;
+      visibility: string;
+      isHidden: boolean;
+      input: string;
+      expectedOutput: string;
+      actualOutput: string;
+      errorOutput: string;
+      status: string;
+      passed: boolean;
+      marksAwarded: number;
+      maxMarks: number;
+      executionTimeMs: number;
+      memoryKb: number;
+    }>;
     finalSourceCode: string;
     finalLanguage: string;
     executionTimeMs: number;

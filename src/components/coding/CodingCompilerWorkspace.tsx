@@ -225,9 +225,12 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
         for (const q of questions) {
           localStorage.removeItem(getLocalDraftKey(attemptId, q._id));
         }
+        const hideScore = res?.scoresHidden || res?.attempt?.scoresHidden || res?.attempt?.totalScore === null || settings?.showScoresToCandidate !== true;
         await Swal.fire({
-          title: isAuto ? "Time Up — Examination Automatically Submitted" : "Examination Submitted",
-          text: `Total Evaluated Score: ${res.attempt?.totalScore ?? 0} / ${exam.totalMarks}`,
+          title: isAuto ? "Time Up — Examination Submitted" : "Examination Submitted",
+          text: hideScore
+            ? "Your coding solutions have been securely submitted. Scores and test case results will be evaluated by the administrator."
+            : `Total Evaluated Score: ${res.attempt?.totalScore ?? 0} / ${exam.totalMarks}`,
           icon: "success",
         });
         onAttemptFinished?.();
@@ -270,9 +273,12 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
       for (const q of questions) {
         localStorage.removeItem(getLocalDraftKey(attemptId, q._id));
       }
+      const hideScore = totalScore === null || totalScore === undefined || settings?.showScoresToCandidate !== true;
       await Swal.fire({
         title: "Time Up — Examination Submitted",
-        text: `Total Evaluated Score: ${totalScore} / ${maxScore || exam.totalMarks}`,
+        text: hideScore
+          ? "Your coding solutions have been securely submitted. Results will be evaluated and released by the administrator."
+          : `Total Evaluated Score: ${totalScore} / ${maxScore || exam.totalMarks}`,
         icon: "info",
       });
       onAttemptFinished?.();
@@ -901,15 +907,21 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
                       {currentQuestion.maxMarks} Marks
                     </Badge>
                     {currentSubInfo ? (
-                      <Badge
-                        className={
-                          currentSubInfo.verdict === "AC"
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : "bg-amber-500/20 text-amber-300"
-                        }
-                      >
-                        Submitted: {currentSubInfo.verdict} ({currentSubInfo.bestScore}/{currentQuestion.maxMarks})
-                      </Badge>
+                      currentSubInfo.verdict === "SAVED" || currentSubInfo.bestScore === null || settings?.showScoresToCandidate !== true ? (
+                        <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                          Submitted
+                        </Badge>
+                      ) : (
+                        <Badge
+                          className={
+                            currentSubInfo.verdict === "AC"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-amber-500/20 text-amber-300"
+                          }
+                        >
+                          Submitted: {currentSubInfo.verdict} ({currentSubInfo.bestScore}/{currentQuestion.maxMarks})
+                        </Badge>
+                      )
                     ) : attemptedQuestionIds.has(currentQuestion._id) ? (
                       <Badge className="bg-slate-700 text-slate-200">In Progress (Draft Saved)</Badge>
                     ) : (
@@ -954,37 +966,51 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
                   ) : (
                     questionSubmissions.map((sub, i) => {
                       const subNum = questionSubmissions.length - i;
+                      const scoreHidden = sub.verdict === "SAVED" || sub.scoreAwarded === null || sub.scoreAwarded === undefined || settings?.showScoresToCandidate !== true;
                       return (
                         <div key={sub._id} className="p-3 rounded-xl bg-[#252526] border border-slate-700 space-y-2 text-xs">
                           <div className="flex items-center justify-between">
                             <span className="font-mono font-bold text-slate-200">Submission #{subNum}</span>
-                            <Badge
-                              className={
-                                sub.verdict === "AC"
-                                  ? "bg-emerald-500/20 text-emerald-300"
-                                  : "bg-red-500/20 text-red-300"
-                              }
-                            >
-                              {sub.verdict}
-                            </Badge>
+                            {scoreHidden ? (
+                              <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                Submitted
+                              </Badge>
+                            ) : (
+                              <Badge
+                                className={
+                                  sub.verdict === "AC"
+                                    ? "bg-emerald-500/20 text-emerald-300"
+                                    : "bg-red-500/20 text-red-300"
+                                }
+                              >
+                                {sub.verdict}
+                              </Badge>
+                            )}
                           </div>
 
-                          <div className="grid grid-cols-3 gap-2 text-[11px] font-mono text-slate-300">
-                            <div>
-                              <span className="text-slate-500 block font-sans">Score</span>
-                              <strong className="text-white">{sub.scoreAwarded} / {sub.maxMarks}</strong>
+                          {scoreHidden ? (
+                            <div className="text-[11px] text-slate-300 flex items-center justify-between">
+                              <span>Language: <strong className="uppercase text-white">{sub.language}</strong></span>
+                              <span className="text-emerald-300 font-semibold">Saved for evaluation</span>
                             </div>
-                            <div>
-                              <span className="text-slate-500 block font-sans">Exec Time</span>
-                              <strong className="text-white">{sub.executionTimeMs} ms</strong>
+                          ) : (
+                            <div className="grid grid-cols-3 gap-2 text-[11px] font-mono text-slate-300">
+                              <div>
+                                <span className="text-slate-500 block font-sans">Score</span>
+                                <strong className="text-white">{sub.scoreAwarded} / {sub.maxMarks}</strong>
+                              </div>
+                              <div>
+                                <span className="text-slate-500 block font-sans">Exec Time</span>
+                                <strong className="text-white">{sub.executionTimeMs} ms</strong>
+                              </div>
+                              <div>
+                                <span className="text-slate-500 block font-sans">Cases</span>
+                                <strong className="text-cyan-300">
+                                  {sub.samplePassed + sub.hiddenPassed}/{sub.sampleTotal + sub.hiddenTotal}
+                                </strong>
+                              </div>
                             </div>
-                            <div>
-                              <span className="text-slate-500 block font-sans">Cases</span>
-                              <strong className="text-cyan-300">
-                                {sub.samplePassed + sub.hiddenPassed}/{sub.sampleTotal + sub.hiddenTotal}
-                              </strong>
-                            </div>
-                          </div>
+                          )}
 
                           <div className="flex items-center justify-between pt-1 border-t border-slate-700/70 text-[10px] text-slate-400">
                             <span>{new Date(sub.createdAt).toLocaleString()}</span>

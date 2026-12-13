@@ -8,7 +8,6 @@ import {
   AlertTriangle,
   Volume2,
   ShieldCheck,
-  Keyboard,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -123,11 +122,13 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
   };
 
   const statusBadge = getAcousticStatusBadge();
+  const canUseEmergencyFallback =
+    textFallbackOpen && Boolean(recorderError || permissionState === "denied");
 
   return (
     <Card className="bg-slate-900 border-slate-800 text-white rounded-2xl overflow-hidden shadow-lg">
       <CardContent className="p-4 sm:p-5 space-y-3.5">
-        {/* Top Distinction Bar: Status + Language Selector + Clock + Text Toggle */}
+        {/* Top Distinction Bar: Status + Language Selector + Clock */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <span className="text-xs font-bold uppercase tracking-wide text-slate-300 whitespace-nowrap">
@@ -156,18 +157,6 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
             <span className="font-mono text-xs px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300 whitespace-nowrap">
               {fmtSec(recordingSeconds)} / {fmtSec(maxAnswerDurationSeconds)}
             </span>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={lockedByInterviewer || isRecordingActive}
-              onClick={onToggleTextFallback}
-              className="h-7 px-2.5 text-[11px] border-slate-700 bg-slate-950 text-slate-300 hover:text-white hover:bg-slate-800 gap-1 whitespace-nowrap"
-              title="Toggle manual text input fallback"
-            >
-              <Keyboard className="h-3.5 w-3.5 shrink-0" /> {textFallbackOpen ? "Voice Mode" : "Text Fallback"}
-            </Button>
           </div>
         </div>
 
@@ -209,7 +198,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
         )}
 
         {/* Microphone Control & Waveform Visualization */}
-        {!textFallbackOpen && (
+        {!canUseEmergencyFallback && (
           <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-3 overflow-hidden">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -339,7 +328,7 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                   Retry Upload
                 </Button>
               )}
-              {!textFallbackOpen && (
+              {!canUseEmergencyFallback && (recorderError || permissionState === "denied") && (
                 <Button
                   type="button"
                   size="sm"
@@ -347,32 +336,50 @@ export const VoiceResponseCapturePanel: React.FC<VoiceResponseCapturePanelProps>
                   onClick={onToggleTextFallback}
                   className="h-7 px-2.5 text-[11px] font-bold border-red-400/40 text-red-100 bg-transparent"
                 >
-                  Use Text Fallback
+                  Use Mic-Unavailable Fallback
                 </Button>
               )}
             </div>
           </div>
         )}
 
-        {/* Reviewed / Editable Recognized Transcript Area */}
+        {/* Read-Only Recognized Voice Transcript Area */}
         <div className="space-y-1.5 text-left">
-          <div className="text-[11px] font-bold uppercase text-slate-400">
-            Recognized Answer Transcript (Review / Edit Before Submitting)
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase text-slate-400">
+              {canUseEmergencyFallback ? "Emergency Fallback Input (Mic Unavailable)" : "Recognized Answer Transcript"}
+            </span>
+            {!canUseEmergencyFallback && (
+              <span className="text-[10px] text-slate-500 font-medium">
+                Voice-only • Use Record Again or Retry to re-speak
+              </span>
+            )}
           </div>
-          <textarea
-            rows={3}
-            disabled={lockedByInterviewer || isRecordingActive}
-            placeholder={
-              lockedByInterviewer
-                ? "Waiting for Saru to finish speaking..."
-                : isRecordingActive
-                  ? "Recording in progress — click Stop Recording to review transcript..."
-                  : "Your transcribed English answer will appear here for review, or type directly..."
-            }
-            value={draftTranscript}
-            onChange={(e) => onDraftTranscriptChange(e.target.value)}
-            className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 resize-y min-h-[84px]"
-          />
+          {canUseEmergencyFallback ? (
+            <textarea
+              rows={3}
+              disabled={lockedByInterviewer || isRecordingActive}
+              placeholder="Microphone unavailable — enter your answer here..."
+              value={draftTranscript}
+              onChange={(e) => onDraftTranscriptChange(e.target.value)}
+              className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 resize-y min-h-[84px]"
+            />
+          ) : (
+            <div
+              aria-readonly="true"
+              className={`w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-sm leading-relaxed min-h-[84px] max-h-40 overflow-y-auto select-none ${
+                draftTranscript.trim() ? "text-white" : "text-slate-500 italic"
+              }`}
+            >
+              {draftTranscript.trim()
+                ? draftTranscript
+                : lockedByInterviewer
+                  ? "Waiting for Saru to finish speaking..."
+                  : isRecordingActive
+                    ? "Recording in progress — click Stop Recording to review your spoken transcript..."
+                    : "Your spoken English transcript will appear here automatically after recording."}
+            </div>
+          )}
         </div>
 
         {/* Bottom Action Row */}

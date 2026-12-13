@@ -109,6 +109,8 @@ const ExamPage = () => {
   // Online Coding IDE States
   const [codingLang, setCodingLang] = useState("python");
   const [languageCodeMap, setLanguageCodeMap] = useState<Record<string, string>>({});
+  const [paperCodeAnswers, setPaperCodeAnswers] = useState<Record<number, string>>({});
+  const [paperSaveStamp, setPaperSaveStamp] = useState<string>("");
   const [activeTestTab, setActiveTestTab] = useState(0);
   const [codeRunning, setCodeRunning] = useState(false);
   const [codeOutput, setCodeOutput] = useState<{ passed: boolean; output: string; error?: string } | null>(null);
@@ -129,6 +131,10 @@ const ExamPage = () => {
         const savedLang = localStorage.getItem(`lang_${exam.examCode}_${parsedUser.email}`);
         if (savedLang) {
           setCodingLang(savedLang);
+        }
+        const savedPaper = localStorage.getItem(`paper_notepad_${exam.examCode}_${parsedUser.email}`);
+        if (savedPaper) {
+          setPaperCodeAnswers(JSON.parse(savedPaper));
         }
       } catch (e) {}
     }
@@ -200,7 +206,10 @@ const ExamPage = () => {
   const fetchExam = useCallback(async () => {
     try {
       const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
-      const emailParam = parsedUser.email ? `?email=${encodeURIComponent(parsedUser.email)}` : "";
+      const effectiveEmail =
+        parsedUser.email ||
+        (localStorage.getItem("coreAdmin") === "true" ? "coreadmin@secureexam.com" : "");
+      const emailParam = effectiveEmail ? `?email=${encodeURIComponent(effectiveEmail)}` : "";
       const res = await fetch(`${BASE_URL}/exam/${code}${emailParam}`);
       const data = await res.json();
 
@@ -814,11 +823,22 @@ const ExamPage = () => {
     submitLock.current = true;
 
     const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
+    const builtPaperSubmissions = isPaperCodeAssessment
+      ? codingProblems.map((prob: any, idx: number) => ({
+          questionIndex: idx,
+          questionId: String(prob._id || `prob_${idx + 1}`),
+          questionTitle: prob.title || `Question ${idx + 1}`,
+          language: prob.language || "java",
+          code: paperCodeAnswers[idx] ?? "",
+        }))
+      : [];
     const payload = {
       studentName: parsedUser.name || (parsedUser.email ? parsedUser.email.split("@")[0] : "Student"),
       studentEmail: parsedUser.email || "",
       studentRollNumber: parsedUser.rollNumber || "",
-      answers: answers || [],
+      answers: isPaperCodeAssessment ? [] : answers || [],
+      assignedSet: isPaperCodeAssessment ? assignedSet || currentSetObj?.setName || "Set A" : "",
+      codeSubmissions: builtPaperSubmissions,
       terminated: isTerminatedByAdmin,
       tabSwitch: finalTabSwitchCount > 0,
       tabSwitchCount: finalTabSwitchCount,
@@ -874,6 +894,7 @@ const ExamPage = () => {
       // Success: Clear locally stored progress and pending submissions
       localStorage.removeItem(pendingKey);
       localStorage.removeItem(`answers_${exam.examCode}_${parsedUser.email}`);
+      localStorage.removeItem(`paper_notepad_${exam.examCode}_${parsedUser.email}`);
 
       setSubmitted(true);
       setShowConfirm(false);
@@ -1041,6 +1062,19 @@ const ExamPage = () => {
         const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
         if (!parsedUser.email || !exam?.examCode) return;
 
+        const paperDraftPayload = isPaperCodeAssessment
+          ? {
+              assignedSet: assignedSet || currentSetObj?.setName || "Set A",
+              codeSubmissions: codingProblems.map((prob: any, idx: number) => ({
+                questionIndex: idx,
+                questionId: String(prob._id || `prob_${idx + 1}`),
+                questionTitle: prob.title || `Question ${idx + 1}`,
+                language: prob.language || "java",
+                code: paperCodeAnswers[idx] ?? "",
+              })),
+            }
+          : undefined;
+
         const res = await fetch(`${BASE_URL}/exam/heartbeat/${exam.examCode}/${encodeURIComponent(parsedUser.email)}`, {
           method: "POST",
           headers: {
@@ -1054,7 +1088,8 @@ const ExamPage = () => {
             tabSwitchCount,
             fullScreenExitCount,
             internetIssueCount,
-            screenShareViolationCount
+            screenShareViolationCount,
+            ...(paperDraftPayload ? { paperDrafts: paperDraftPayload } : {}),
           }),
         });
         const data = await res.json();
@@ -1097,7 +1132,9 @@ const ExamPage = () => {
     tabSwitchCount,
     fullScreenExitCount,
     internetIssueCount,
-    screenShareViolationCount
+    screenShareViolationCount,
+    assignedSet,
+    paperCodeAnswers,
   ]);
 
   const [currentCodingProblemIndex, setCurrentCodingProblemIndex] = useState(0);
@@ -1141,6 +1178,80 @@ const ExamPage = () => {
         exam.questions.length === 0 ||
         hasOnlyDummyCodingQuestion));
 
+  const isLegacyDriveOnlyPaper =
+    isPaperCodeAssessment &&
+    Boolean(currentSetObj?.driveUrl) &&
+    !(Array.isArray(currentSetObj?.problems) && currentSetObj.problems.length > 0 && currentSetObj.problems[0]?.problemStatement);
+
+  const isNotepadCodingMode = isPaperCodeAssessment && !isLegacyDriveOnlyPaper;
+
+  const updatePaperNotepadAnswer = useCallback(
+    (problemIdx: number, nextCode: string) => {
+      setPaperCodeAnswers((prev) => {
+        const updated = { ...prev, [problemIdx]: nextCode };
+        try {
+          const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
+          if (exam?.examCode && parsedUser?.email) {
+            localStorage.setItem(
+              `paper_notepad_${exam.examCode}_${parsedUser.email}`,
+              JSON.stringify(updated)
+            );
+          }
+        } catch {}
+        return updated;
+      });
+      setPaperSaveStamp(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    },
+    [exam?.examCode]
+  );
+
+  const syncPaperDraftNow = useCallback(
+    async (nextMap?: Record<number, string>) => {
+      try {
+        const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
+        if (!parsedUser?.email || !exam?.examCode) return;
+        const sourceMap = nextMap || paperCodeAnswers;
+        await fetch(`${BASE_URL}/exam/heartbeat/${exam.examCode}/${encodeURIComponent(parsedUser.email)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: parsedUser.name,
+            rollNumber: parsedUser.rollNumber || "",
+            faceWarningCount,
+            noiseWarningCount,
+            tabSwitchCount,
+            fullScreenExitCount,
+            internetIssueCount,
+            screenShareViolationCount,
+            paperDrafts: {
+              assignedSet: assignedSet || currentSetObj?.setName || "Set A",
+              codeSubmissions: codingProblems.map((prob: any, idx: number) => ({
+                questionIndex: idx,
+                questionId: String(prob._id || `prob_${idx + 1}`),
+                questionTitle: prob.title || `Question ${idx + 1}`,
+                language: prob.language || "java",
+                code: sourceMap[idx] ?? "",
+              })),
+            },
+          }),
+        });
+      } catch {}
+    },
+    [
+      assignedSet,
+      codingProblems,
+      currentSetObj?.setName,
+      exam?.examCode,
+      faceWarningCount,
+      fullScreenExitCount,
+      internetIssueCount,
+      noiseWarningCount,
+      paperCodeAnswers,
+      screenShareViolationCount,
+      tabSwitchCount,
+    ]
+  );
+
   const duration = useMemo(() => {
     if (!isPaperCodeAssessment) return exam?.duration ?? 0;
     if (exam?.duration && Number(exam.duration) > 0) return Number(exam.duration);
@@ -1157,9 +1268,9 @@ const ExamPage = () => {
 
   const timer = useExamTimer(duration, () => submitExam(tabSwitchCount, faceWarningCount, false));
 
-  // Enforce exact server-synced endTime closure for Paper Code exams
+  // Enforce exact server-synced endTime closure for Paper Code exams (skip for Admin QA testers)
   useEffect(() => {
-    if (!isPaperCodeAssessment || !started || submitted || !exam?.endTime) return;
+    if (isQaAdmin || !isPaperCodeAssessment || !started || submitted || !exam?.endTime) return;
     const endMs = new Date(exam.endTime).getTime();
     if (Number.isNaN(endMs)) return;
 
@@ -1521,7 +1632,7 @@ const ExamPage = () => {
             <Shield className="h-10 w-10" />
           </div>
           <h1 className="mb-2 text-3xl font-bold">
-            {isPaperCodeAssessment ? "Question Paper Session Closed" : "Exam Submitted"}
+            {isPaperCodeAssessment ? "NotePad Code Submitted" : "Exam Submitted"}
           </h1>
           <p className="mb-6 text-muted-foreground">{exam.title}</p>
 
@@ -1533,7 +1644,7 @@ const ExamPage = () => {
                   {assignedSet || "Panel Shared"}
                 </p>
                 <p className="mt-2 text-xs text-slate-500">
-                  Manual paper correction marks will be updated by your examiner.
+                  Your notepad code responses have been submitted safely. Your administrator will run compiler &amp; test case evaluation and release results.
                 </p>
               </>
             ) : (
@@ -2029,20 +2140,20 @@ const ExamPage = () => {
                     <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-xl space-y-1">
                       <div className="font-bold text-purple-900 flex items-center gap-1.5">
                         <FileText className="h-3.5 w-3.5 text-purple-600" />
-                        Secure Question Paper Panel Mode ({exam.questionSets?.length || 1} Sets)
+                        Set-Allocated Coding Notepad Mode ({exam.questionSets?.length || 1} Sets)
                       </div>
                       <p className="text-purple-800 leading-relaxed text-[11px]">
-                        Your assigned question paper ({assignedSet ? <strong>{assignedSet}</strong> : "awaiting examiner lobby allocation"}) will open inside the secure lockdown panel. There are no MCQ options or code execution in this round.
+                        Your assigned question set ({assignedSet ? <strong>{assignedSet}</strong> : "awaiting examiner lobby allocation"}) will open with questions on the left half and a code notepad on the right half. No live compiler runs during the exam — click <strong>Save &amp; Next</strong> to advance through questions (you can also use <strong>Previous Question</strong> to revisit and edit earlier answers before submitting).
                       </p>
                     </div>
 
                     <div className="p-3 bg-slate-50 border border-slate-200/60 rounded-xl space-y-1">
                       <div className="font-bold text-slate-800 flex items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 text-blue-600" />
-                        Paper Window &amp; Automatic Closure
+                        Auto-Save, Submission &amp; Post-Exam Compiler Evaluation
                       </div>
                       <p className="text-slate-500 leading-relaxed text-[11px]">
-                        Write your answers on the physical answer sheet provided. The question paper panel closes automatically when the allotted time expires or when closed by the administrator.
+                        Each question answer is saved when moving between questions and auto-submitted if the timer ends or the admin closes the drive. Your administrator evaluates all submitted code through the backend compiler later.
                       </p>
                     </div>
                   </>
@@ -2302,7 +2413,11 @@ const ExamPage = () => {
           <div className="bg-white p-6 rounded-md shadow-lg w-[400px] text-center font-roboto">
             <h3 className="mb-3 font-bold text-lg text-gray-800">Submit Examination?</h3>
             <p className="mb-4 text-sm text-gray-600">
-              Answered: {answeredCount}/{totalQuestions}
+              {isNotepadCodingMode
+                ? `Saved Notepad Answers: ${
+                    codingProblems.filter((_p: any, idx: number) => String(paperCodeAnswers[idx] || "").trim().length > 0).length
+                  }/${codingProblems.length} (${assignedSet || currentSetObj?.setName || "Assigned Set"})`
+                : `Answered: ${answeredCount}/${totalQuestions}`}
             </p>
             <div className="flex gap-3 justify-center">
               <Button variant="outline" onClick={() => setShowConfirm(false)}>
@@ -2363,14 +2478,14 @@ const ExamPage = () => {
                 {exam?.assessmentType === "online_coding"
                   ? "SecureExam Pro — Online Coding"
                   : isPaperCodeAssessment
-                    ? "SecureExam Pro — Paper Code Panel"
+                    ? "SecureExam Pro — NotePad Code Panel"
                     : "SecureExam Pro - Placement Assessment"}
               </h1>
               <p className="text-[10px] opacity-75 uppercase tracking-wider font-semibold">
                 {exam?.assessmentType === "online_coding"
                   ? "Competitive Coding Assessment Platform | SR Ecosystem"
                   : isPaperCodeAssessment
-                    ? "Secure Set-Wise Question Paper View | Timer & Admin Controlled"
+                    ? "Secure Set-Wise NotePad Code View | Timer & Admin Controlled"
                     : "Powering National Qualifier Drives | Under SR Ecosystem"}
               </p>
             </div>
@@ -2392,14 +2507,14 @@ const ExamPage = () => {
             </div>
           )}
 
-          {/* SUBMIT — Hidden for Paper Code AND Online Coding */}
-          {!isPaperCodeAssessment && exam?.assessmentType !== "online_coding" && (
+          {/* SUBMIT — For Standard AND Notepad Coding Paper Code */}
+          {exam?.assessmentType !== "online_coding" && (!isPaperCodeAssessment || isNotepadCodingMode) && (
             <Button
               onClick={() => setShowConfirm(true)}
               className="bg-red-600 hover:bg-red-700 text-white font-semibold text-xs py-1.5 h-auto uppercase tracking-wider"
             >
               <Send className="mr-1.5 h-3.5 w-3.5" />
-              Submit Test
+              {isNotepadCodingMode ? "Submit Code Answers" : "Submit Test"}
             </Button>
           )}
         </div>
@@ -2993,6 +3108,246 @@ const ExamPage = () => {
             </div>
           </div>
         );
+      })() : isNotepadCodingMode ? (() => {
+        const safeIdx = currentCodingProblemIndex < codingProblems.length ? currentCodingProblemIndex : 0;
+        const activeProb = codingProblems[safeIdx] || codingProblems[0] || {};
+        const openCases = Array.isArray(activeProb.testCases)
+          ? activeProb.testCases.filter((tc: any) => !tc?.isHidden)
+          : [];
+        const hiddenCount =
+          typeof activeProb.hiddenTestCasesCount === "number"
+            ? activeProb.hiddenTestCasesCount
+            : Array.isArray(activeProb.testCases)
+              ? activeProb.testCases.filter((tc: any) => tc?.isHidden).length
+              : 0;
+        const currentTypedCode = paperCodeAnswers[safeIdx] ?? "";
+        const answeredProblemsCount = codingProblems.filter(
+          (_p: any, idx: number) => String(paperCodeAnswers[idx] || "").trim().length > 0
+        ).length;
+        const lineCount = currentTypedCode ? currentTypedCode.split("\n").length : 1;
+
+        return (
+          <div className="max-w-[1440px] mx-auto px-4 py-4 font-sans flex flex-col gap-3 min-h-[calc(100vh-80px)]">
+            {/* Compact Status Header */}
+            <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge className="bg-purple-600 text-white text-xs font-black px-2.5 py-0.5 uppercase">
+                  {assignedSet || currentSetObj?.setName || "Set A"}
+                </Badge>
+                <span className="text-xs font-extrabold text-slate-800">
+                  Question {safeIdx + 1} of {codingProblems.length}
+                </span>
+                <span className="text-[11px] bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded font-bold uppercase">
+                  {(activeProb.language || "java").toUpperCase()} • Notepad Only
+                </span>
+                <span className="text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-bold">
+                  {activeProb.marks || 50} Marks
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {codingProblems.map((_p: any, pIdx: number) => {
+                  const hasCode = String(paperCodeAnswers[pIdx] || "").trim().length > 0;
+                  const isCurr = pIdx === safeIdx;
+                  return (
+                    <button
+                      key={pIdx}
+                      type="button"
+                      onClick={() => {
+                        void syncPaperDraftNow();
+                        setCurrentCodingProblemIndex(pIdx);
+                      }}
+                      className={`h-7 min-w-[28px] px-2 rounded-md text-xs font-bold border transition ${
+                        isCurr
+                          ? "bg-purple-600 text-white border-purple-600 shadow-xs"
+                          : hasCode
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
+                            : "bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100"
+                      }`}
+                      title={`Jump to Question ${pIdx + 1}`}
+                    >
+                      Q{pIdx + 1}
+                    </button>
+                  );
+                })}
+                {exam.cameraMonitor && (
+                  <div className="hidden xl:flex items-center gap-1.5 ml-2 pl-2 border-l border-slate-200">
+                    <span className={`w-2 h-2 rounded-full ${proctorStatus === "warning" ? "bg-red-500 animate-ping" : "bg-emerald-500"}`} />
+                    <video
+                      ref={setVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className="w-12 h-8 rounded border border-slate-300 bg-black object-cover scale-x-[-1]"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 50/50 SPLIT SCREEN WORKSPACE */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-[540px]">
+              {/* LEFT HALF: QUESTION PANEL */}
+              <div className="bg-white border border-slate-200 rounded-xl shadow-xs flex flex-col overflow-hidden text-left">
+                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-purple-700">
+                      Problem Statement ({assignedSet || currentSetObj?.setName || "Set A"})
+                    </div>
+                    <h2 className="text-sm font-black text-slate-900 truncate mt-0.5">
+                      Q{safeIdx + 1}. {activeProb.title || `Problem ${safeIdx + 1}`}
+                    </h2>
+                  </div>
+                  <Badge variant="outline" className="text-[11px] font-bold border-purple-200 text-purple-800 shrink-0">
+                    {activeProb.marks || 50} Marks
+                  </Badge>
+                </div>
+
+                <div className="p-5 flex-1 overflow-y-auto space-y-4">
+                  <div className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                    {activeProb.problemStatement || "Read the problem instructions and write your Java code in the notepad."}
+                  </div>
+
+                  {activeProb.sampleInputOutput && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Sample Input / Output
+                      </div>
+                      <pre className="p-3 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs whitespace-pre-wrap leading-relaxed">
+                        {activeProb.sampleInputOutput}
+                      </pre>
+                    </div>
+                  )}
+
+                  {openCases.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Sample Test Cases ({openCases.length}{hiddenCount > 0 ? ` + ${hiddenCount} Hidden Evaluation Case(s)` : ""})
+                      </div>
+                      {openCases.map((tc: any, tcIdx: number) => (
+                        <div key={tcIdx} className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5 font-mono">
+                          <div className="text-[10px] font-bold text-slate-500 font-sans uppercase">
+                            Sample Case #{tcIdx + 1}
+                          </div>
+                          <div>
+                            <span className="text-slate-500 font-bold">Input: </span>
+                            <span className="text-slate-900 whitespace-pre-wrap">{tc.input}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500 font-bold">Expected Output: </span>
+                            <span className="text-emerald-700 font-bold whitespace-pre-wrap">{tc.expectedOutput}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeProb.instructions && (
+                    <div className="p-3 rounded-lg bg-purple-50/60 border border-purple-200 text-xs text-purple-950 space-y-1">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-purple-800">
+                        Instructions
+                      </div>
+                      <div className="whitespace-pre-wrap leading-relaxed">{activeProb.instructions}</div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* RIGHT HALF: PLAIN CODE NOTEPAD */}
+              <div className="bg-slate-950 border border-slate-800 rounded-xl shadow-sm flex flex-col overflow-hidden text-white">
+                <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-emerald-400 uppercase tracking-wider">
+                      Code Notepad ({(activeProb.language || "java").toUpperCase()})
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-medium">
+                      No Live Compiler • Admin Evaluates Later
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
+                    <span>Lines: {lineCount} • Chars: {currentTypedCode.length}</span>
+                    {paperSaveStamp && (
+                      <span className="text-emerald-400 font-bold">Saved {paperSaveStamp}</span>
+                    )}
+                  </div>
+                </div>
+
+                <textarea
+                  value={currentTypedCode}
+                  onChange={(e) => updatePaperNotepadAnswer(safeIdx, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Tab") {
+                      e.preventDefault();
+                      const target = e.currentTarget;
+                      const start = target.selectionStart;
+                      const end = target.selectionEnd;
+                      const updated =
+                        currentTypedCode.substring(0, start) +
+                        "    " +
+                        currentTypedCode.substring(end);
+                      updatePaperNotepadAnswer(safeIdx, updated);
+                      requestAnimationFrame(() => {
+                        target.selectionStart = target.selectionEnd = start + 4;
+                      });
+                    }
+                  }}
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  placeholder={`// Type your ${(activeProb.language || "java").toUpperCase()} code solution for Question ${safeIdx + 1} here...\n// Example:\nimport java.util.*;\n\npublic class Solution {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        // Write your solution\n    }\n}`}
+                  className="flex-1 w-full min-h-[380px] p-4 bg-slate-950 text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none placeholder:text-slate-600"
+                />
+
+                {/* Bottom Question Navigation & Submission Footer */}
+                <div className="px-4 py-3 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={safeIdx === 0}
+                    onClick={() => {
+                      void syncPaperDraftNow();
+                      setCurrentCodingProblemIndex((prev) => Math.max(0, prev - 1));
+                    }}
+                    className="h-9 px-3.5 text-xs font-bold border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800 hover:text-white disabled:opacity-40 gap-1"
+                  >
+                    <ChevronLeft className="h-4 w-4" /> Previous Question
+                  </Button>
+
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    Saved Answers: <strong className="text-emerald-400">{answeredProblemsCount}</strong> / {codingProblems.length}
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    {safeIdx < codingProblems.length - 1 ? (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          void syncPaperDraftNow();
+                          setCurrentCodingProblemIndex((prev) => Math.min(codingProblems.length - 1, prev + 1));
+                        }}
+                        className="h-9 px-4 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white gap-1"
+                      >
+                        Save &amp; Next <ChevronRight className="h-4 w-4" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          void syncPaperDraftNow();
+                          setShowConfirm(true);
+                        }}
+                        className="h-9 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white gap-1.5"
+                      >
+                        <Send className="h-3.5 w-3.5" /> Save &amp; Submit Exam
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
       })() : (
       <>
       {/* MNC PLACEMENT DRIVE WORKSPACE */}
@@ -3062,7 +3417,7 @@ const ExamPage = () => {
 
                     <div className="flex items-center gap-2 text-xs font-bold">
                       <span className="bg-slate-800 text-purple-300 border border-purple-500/30 px-2.5 py-1 rounded-md">
-                        Paper Test Only (No Execution)
+                        NotePad Code Only (No Execution)
                       </span>
                     </div>
                   </div>
@@ -3504,7 +3859,7 @@ const ExamPage = () => {
               <div className="space-y-2 text-xs text-slate-600">
                 <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
                   <div className="text-[10px] font-bold uppercase text-slate-400">Exam Title</div>
-                  <div className="font-bold text-slate-800 mt-0.5">{exam?.title || "Paper Code Exam"}</div>
+                  <div className="font-bold text-slate-800 mt-0.5">{exam?.title || "NotePad Code Exam"}</div>
                 </div>
                 <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-900 font-medium">
                   This is a view-only secure question paper session. Write answers on your exam sheet; the paper closes automatically when the timer expires or when closed by your administrator.

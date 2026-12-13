@@ -70,11 +70,14 @@ export const InterviewerAvatarPanel: React.FC<InterviewerAvatarPanelProps> = ({
             {isLoading && (
               <span className="absolute -inset-1 rounded-full border-2 border-indigo-400/30 border-t-cyan-400 animate-spin" />
             )}
-            <div className="relative w-11 h-11 rounded-full bg-gradient-to-tr from-indigo-600 to-cyan-500 flex items-center justify-center shadow-lg">
-              {isLoading ? (
-                <Loader2 className="h-5 w-5 text-white animate-spin" />
-              ) : (
-                <Sparkles className="h-5 w-5 text-white" />
+            <div className="relative w-12 h-12 rounded-full overflow-hidden shadow-lg ring-2 ring-indigo-400/50 bg-slate-950 flex items-center justify-center">
+              <img
+                src="/logo.png"
+                alt="SaRu AI Avatar"
+                className={`w-full h-full object-cover ${isLoading ? "opacity-50" : "opacity-100"} transition-opacity`}
+              />
+              {isLoading && (
+                <Loader2 className="absolute h-5 w-5 text-white animate-spin" />
               )}
             </div>
           </div>

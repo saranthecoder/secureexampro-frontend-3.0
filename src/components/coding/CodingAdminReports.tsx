@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   BarChart,
@@ -19,6 +19,8 @@ import {
   Code2,
   Users,
   CheckCircle2,
+  XCircle,
+  Loader2,
   Activity,
   X,
   Clock,
@@ -28,6 +30,7 @@ import {
   FileCode2,
   SlidersHorizontal,
   RotateCcw,
+  Play,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +38,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AnalysisSkeleton, FormModalSkeleton, KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
-import { codingApi, getCodingToken } from "@/services/codingApi";
+import { codingApi, ensureAdminCodingSession, isCodingTokenValid, getCodingToken } from "@/services/codingApi";
 import {
   CodingCandidateResultRow,
   CodingDetailedCandidateReportPayload,
@@ -48,12 +51,22 @@ import Swal from "sweetalert2";
 type ReportTab = "live" | "candidates" | "questions" | "security";
 
 export const CodingAdminReports: React.FC = () => {
-  const [hasToken, setHasToken] = useState(!!getCodingToken());
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authenticating, setAuthenticating] = useState(false);
+  const [hasToken, setHasToken] = useState(() => isCodingTokenValid(getCodingToken()));
+  const [resolvingSession, setResolvingSession] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<ReportTab>("live");
+  const [activeTab, setActiveTabState] = useState<ReportTab>(() => {
+    const saved =
+      typeof window !== "undefined" ? sessionStorage.getItem("sep_coding_reports_tab") : null;
+    return saved === "live" || saved === "candidates" || saved === "questions" || saved === "security"
+      ? saved
+      : "live";
+  });
+  const setActiveTab = useCallback((next: ReportTab) => {
+    setActiveTabState(next);
+    try {
+      sessionStorage.setItem("sep_coding_reports_tab", next);
+    } catch {}
+  }, []);
   const [loading, setLoading] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
   const [data, setData] = useState<CodingReportsOverviewPayload | null>(null);
@@ -77,29 +90,61 @@ export const CodingAdminReports: React.FC = () => {
   const [selectedResultIds, setSelectedResultIds] = useState<string[]>([]);
   const [reattemptingId, setReattemptingId] = useState<string | null>(null);
   const [bulkReattempting, setBulkReattempting] = useState(false);
+  const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
+
+  type EvalQueueStatus = "queued" | "running" | "done" | "failed";
+  interface EvalQueueItem {
+    attemptId: string;
+    candidateName: string;
+    candidateEmail: string;
+    examCode: string;
+    status: EvalQueueStatus;
+    score?: number;
+    maxScore?: number;
+    passedTC?: number;
+    totalTC?: number;
+    error?: string;
+  }
+  const evalAbortRef = useRef(false);
+  const [evalModal, setEvalModal] = useState<{
+    open: boolean;
+    running: boolean;
+    stopped: boolean;
+    total: number;
+    processed: number;
+    doneCount: number;
+    failedCount: number;
+    currentName: string;
+    currentEmail: string;
+    filter: "all" | "done" | "failed" | "queued";
+    items: EvalQueueItem[];
+  }>({
+    open: false,
+    running: false,
+    stopped: false,
+    total: 0,
+    processed: 0,
+    doneCount: 0,
+    failedCount: 0,
+    currentName: "",
+    currentEmail: "",
+    filter: "all",
+    items: [],
+  });
 
   useEffect(() => {
+    let active = true;
     const ensureSession = async () => {
-      if (!getCodingToken()) {
-        try {
-          const storedUser = JSON.parse(localStorage.getItem("user") || "{}");
-          const savedAdmin = JSON.parse(localStorage.getItem("adminCredentials") || "{}");
-          if (
-            (localStorage.getItem("coreAdmin") === "true" || storedUser?.role === "admin") &&
-            (savedAdmin?.email || storedUser?.email)
-          ) {
-            await codingApi.issueToken({
-              email: savedAdmin.email || storedUser.email || "coreadmin@secureexam.com",
-              password: savedAdmin.password || "Secure@123",
-            });
-            setHasToken(true);
-            return;
-          }
-        } catch {}
-      }
-      if (getCodingToken()) setHasToken(true);
+      setResolvingSession(true);
+      const ok = await ensureAdminCodingSession();
+      if (!active) return;
+      setHasToken(ok);
+      setResolvingSession(false);
     };
     ensureSession();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const buildFilterParams = useCallback(() => {
@@ -125,6 +170,15 @@ export const CodingAdminReports: React.FC = () => {
       setSelectedResultIds((prev) => prev.filter((id) => validIds.has(id)));
     } catch (err: any) {
       if (err?.response?.status === 401) {
+        const refreshed = await ensureAdminCodingSession(true);
+        if (refreshed) {
+          try {
+            const res = await codingApi.getAdminReportsOverview(buildFilterParams());
+            setData(res);
+            setHasToken(true);
+            return;
+          } catch {}
+        }
         setHasToken(false);
       } else {
         Swal.fire("Report Error", err?.response?.data?.message || "Failed to load coding analytics.", "error");
@@ -137,19 +191,6 @@ export const CodingAdminReports: React.FC = () => {
   useEffect(() => {
     if (hasToken) loadReports();
   }, [hasToken, loadReports]);
-
-  const handleManualUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthenticating(true);
-    try {
-      await codingApi.issueToken({ email: authEmail, password: authPassword });
-      setHasToken(true);
-    } catch (err: any) {
-      Swal.fire("Authentication Failed", err?.response?.data?.message || "Invalid credentials.", "error");
-    } finally {
-      setAuthenticating(false);
-    }
-  };
 
   const handleResetFilters = () => {
     setExamId("");
@@ -246,6 +287,208 @@ export const CodingAdminReports: React.FC = () => {
     }
   };
 
+  const handleEvaluateSingleAttempt = async (attemptId: string, candidateName: string) => {
+    setEvaluatingId(attemptId);
+    try {
+      const res = await codingApi.evaluateAdminAttempt(attemptId);
+      await loadReports();
+      if (detailOpen && detailData?.attempt?._id === attemptId) {
+        const refreshed = await codingApi.getAdminCandidateReport(attemptId);
+        setDetailData(refreshed);
+      }
+      Swal.fire({
+        title: "Evaluation Complete",
+        text: `${candidateName}: ${res.summary.totalScore}/${res.summary.maxScore} (${res.summary.percentage}%) • Test Cases Passed: ${res.summary.passedTestCases}/${res.summary.totalTestCases}`,
+        icon: "success",
+        confirmButtonColor: "#4f46e5",
+      });
+    } catch (err: any) {
+      Swal.fire(
+        "Evaluation Failed",
+        err?.response?.data?.message || err?.message || "Could not evaluate candidate code.",
+        "error"
+      );
+    } finally {
+      setEvaluatingId(null);
+    }
+  };
+
+  const runSequentialEvaluation = async (rows: Array<{ attemptId: string; candidateName: string; candidateEmail: string; examCode: string }>) => {
+    if (rows.length === 0) return;
+    evalAbortRef.current = false;
+    const initialItems: EvalQueueItem[] = rows.map((r) => ({
+      attemptId: r.attemptId,
+      candidateName: r.candidateName || r.candidateEmail,
+      candidateEmail: r.candidateEmail,
+      examCode: r.examCode,
+      status: "queued",
+    }));
+
+    setEvalModal({
+      open: true,
+      running: true,
+      stopped: false,
+      total: initialItems.length,
+      processed: 0,
+      doneCount: 0,
+      failedCount: 0,
+      currentName: "",
+      currentEmail: "",
+      filter: "all",
+      items: initialItems,
+    });
+
+    for (let i = 0; i < initialItems.length; i++) {
+      if (evalAbortRef.current) {
+        setEvalModal((prev) => ({
+          ...prev,
+          running: false,
+          stopped: true,
+          currentName: "",
+          currentEmail: "",
+        }));
+        await loadReports();
+        return;
+      }
+
+      const target = initialItems[i];
+      setEvalModal((prev) => ({
+        ...prev,
+        currentName: target.candidateName,
+        currentEmail: target.candidateEmail,
+        items: prev.items.map((it, idx) => (idx === i ? { ...it, status: "running" } : it)),
+      }));
+
+      try {
+        const res = await codingApi.evaluateAdminAttempt(target.attemptId);
+        setEvalModal((prev) => ({
+          ...prev,
+          processed: prev.processed + 1,
+          doneCount: prev.doneCount + 1,
+          items: prev.items.map((it, idx) =>
+            idx === i
+              ? {
+                  ...it,
+                  status: "done",
+                  score: res.summary.totalScore,
+                  maxScore: res.summary.maxScore,
+                  passedTC: res.summary.passedTestCases,
+                  totalTC: res.summary.totalTestCases,
+                }
+              : it
+          ),
+        }));
+      } catch (err: any) {
+        const msg = err?.response?.data?.message || err?.message || "Evaluation failed";
+        setEvalModal((prev) => ({
+          ...prev,
+          processed: prev.processed + 1,
+          failedCount: prev.failedCount + 1,
+          items: prev.items.map((it, idx) => (idx === i ? { ...it, status: "failed", error: msg } : it)),
+        }));
+      }
+    }
+
+    setEvalModal((prev) => ({
+      ...prev,
+      running: false,
+      currentName: "",
+      currentEmail: "",
+    }));
+    await loadReports();
+  };
+
+  const handleBulkReEvaluate = async (targetRows?: CodingCandidateResultRow[]) => {
+    const candidatesToRun = targetRows || data?.candidateResults || [];
+    if (candidatesToRun.length === 0) return;
+
+    const confirm = await Swal.fire({
+      title: `Re-Run & Evaluate ${candidatesToRun.length} Candidate(s)?`,
+      html: `This will re-run every selected student's saved/submitted Java code against <b>all sample &amp; hidden test cases</b> one by one and update exact marks &amp; detailed test case reports.`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#4f46e5",
+      confirmButtonText: `Start Evaluation (${candidatesToRun.length})`,
+    });
+    if (!confirm.isConfirmed) return;
+
+    await runSequentialEvaluation(
+      candidatesToRun.map((r) => ({
+        attemptId: r.attemptId,
+        candidateName: r.candidateName,
+        candidateEmail: r.candidateEmail,
+        examCode: r.examCode,
+      }))
+    );
+  };
+
+  const handleExportCandidateDetailExcel = (detail: CodingDetailedCandidateReportPayload) => {
+    const wb = XLSX.utils.book_new();
+    const summarySheet = XLSX.utils.json_to_sheet([
+      {
+        "Candidate Name": detail.candidate.name,
+        "Candidate ID": detail.candidate.registerId || detail.candidate.rollNumber,
+        Email: detail.candidate.email,
+        "Exam Code": detail.exam.examCode,
+        "Exam Title": detail.exam.title,
+        "Total Score": detail.attempt.totalScore,
+        "Max Score": detail.attempt.maxScore,
+        "Percentage (%)": detail.attempt.percentage,
+        "Test Cases Passed": detail.attempt.passedTestCases ?? 0,
+        "Test Cases Failed": detail.attempt.failedTestCases ?? 0,
+        "Total Test Cases": detail.attempt.totalTestCases ?? 0,
+        Status: detail.attempt.status,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(wb, summarySheet, "Candidate Summary");
+
+    const qRows = detail.questionReports.map((qr, idx) => ({
+      "#": idx + 1,
+      Question: qr.title,
+      Difficulty: qr.difficulty,
+      Verdict: qr.bestVerdict,
+      "Marks Awarded": qr.awardedScore,
+      "Max Marks": qr.maxMarks,
+      "Test Cases Passed": qr.passedCases ?? 0,
+      "Test Cases Failed": qr.failedCases ?? 0,
+      "Total Test Cases": qr.totalCases ?? 0,
+      "Exec Time (ms)": qr.executionTimeMs,
+      "Memory (KB)": qr.memoryKb,
+      "Compile Error": qr.compilationErrors[0]?.compileOutput || "",
+      "Final Source Code": qr.finalSourceCode,
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(qRows), "Question Wise Report");
+
+    const tcRows: any[] = [];
+    detail.questionReports.forEach((qr, qIdx) => {
+      (qr.testCaseBreakdown || []).forEach((tc) => {
+        tcRows.push({
+          "Q#": qIdx + 1,
+          Question: qr.title,
+          "Case #": tc.caseNumber,
+          Visibility: tc.isHidden ? "Hidden" : "Sample",
+          Status: tc.status,
+          Passed: tc.passed ? "PASS" : "FAIL",
+          "Marks Awarded": tc.marksAwarded,
+          "Max Marks": tc.maxMarks,
+          "Time (ms)": tc.executionTimeMs,
+          Input: tc.input,
+          "Expected Output": tc.expectedOutput,
+          "Actual Output": tc.actualOutput,
+          Error: tc.errorOutput,
+        });
+      });
+    });
+    if (tcRows.length > 0) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tcRows), "Test Case Breakdown");
+    }
+
+    XLSX.writeFile(
+      wb,
+      `${detail.exam.examCode}_${(detail.candidate.registerId || detail.candidate.email).replace(/[^a-zA-Z0-9_-]/g, "_")}_detailed_report.xlsx`
+    );
+  };
+
   const handleExportCsv = async () => {
     setExportingCsv(true);
     try {
@@ -278,7 +521,11 @@ export const CodingAdminReports: React.FC = () => {
         "Questions Attempted": c.questionsAttempted,
         "Questions Passed": c.questionsPassed,
         "Questions Failed": c.questionsFailed,
+        "Test Cases Passed": c.passedTestCases ?? 0,
+        "Test Cases Failed": c.failedTestCases ?? 0,
+        "Total Test Cases": c.totalTestCases ?? 0,
         "Completion Status": c.completionStatus,
+        "Last Evaluated At": c.lastEvaluatedAt ? new Date(c.lastEvaluatedAt).toLocaleString() : "",
         "Security Events": c.violationCount,
         "Flagged Review": c.flaggedForReview ? "Yes" : "No",
         "Submitted At": c.submittedAt ? new Date(c.submittedAt).toLocaleString() : "",
@@ -322,31 +569,50 @@ export const CodingAdminReports: React.FC = () => {
     XLSX.writeFile(wb, `coding_assessment_report_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
+  if (resolvingSession) {
+    return (
+      <div className="space-y-3">
+        <KpiGridSkeleton count={6} compact />
+        <TableSkeleton rows={5} cols={7} />
+      </div>
+    );
+  }
+
   if (!hasToken) {
     return (
       <Card className="max-w-md mx-auto border border-slate-200 shadow-sm bg-white rounded-2xl text-left">
         <CardHeader>
           <CardTitle className="text-base font-bold flex items-center gap-2">
-            <KeyRound className="h-5 w-5 text-indigo-600" /> Authenticate Coding Reports Portal
+            <KeyRound className="h-5 w-5 text-indigo-600" /> Admin Session Expired
           </CardTitle>
           <CardDescription className="text-xs">
-            Sign in with authorized Admin or Examiner credentials to inspect candidate code, analytics, and security audits.
+            Your authorization token has expired. Click below to reconnect your Admin session.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleManualUnlock} className="space-y-3">
-            <div>
-              <Label className="text-xs font-bold">Email</Label>
-              <Input type="email" required value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} />
-            </div>
-            <div>
-              <Label className="text-xs font-bold">Password</Label>
-              <Input type="password" required value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} />
-            </div>
-            <Button type="submit" disabled={authenticating} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white">
-              {authenticating ? "Verifying..." : "Unlock Reports Dashboard"}
-            </Button>
-          </form>
+        <CardContent className="flex gap-2">
+          <Button
+            type="button"
+            onClick={async () => {
+              setResolvingSession(true);
+              const ok = await ensureAdminCodingSession(true);
+              setHasToken(ok);
+              setResolvingSession(false);
+              if (!ok) window.location.href = "/coreadmin-login";
+            }}
+            className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+          >
+            Reconnect Session
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              window.location.href = "/coreadmin-login";
+            }}
+            className="text-xs font-bold"
+          >
+            Go to Login
+          </Button>
         </CardContent>
       </Card>
     );
@@ -387,6 +653,17 @@ export const CodingAdminReports: React.FC = () => {
           </Button>
           <Button
             type="button"
+            size="sm"
+            onClick={() => handleBulkReEvaluate()}
+            disabled={!data?.candidateResults.length || evalModal.running}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold h-8 px-2.5 gap-1"
+            title="Re-run every candidate's code against all sample & hidden test cases"
+          >
+            <Play className="h-3.5 w-3.5" /> Re-Evaluate All ({data?.candidateResults.length ?? 0})
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
             size="sm"
             onClick={handleExportCsv}
             disabled={exportingCsv || !data}
@@ -615,6 +892,21 @@ export const CodingAdminReports: React.FC = () => {
                     <Button
                       type="button"
                       size="sm"
+                      disabled={evalModal.running}
+                      onClick={() =>
+                        handleBulkReEvaluate(
+                          (data?.candidateResults || []).filter((r) =>
+                            selectedResultIds.includes(String(r.attemptId))
+                          )
+                        )
+                      }
+                      className="h-7 text-[11px] bg-indigo-600 hover:bg-indigo-700 text-white font-bold gap-1"
+                    >
+                      <Play className="h-3 w-3" /> Re-Evaluate Selected ({selectedResultIds.length})
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
                       disabled={bulkReattempting}
                       onClick={handleBulkReattempt}
                       className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold gap-1"
@@ -662,7 +954,8 @@ export const CodingAdminReports: React.FC = () => {
                       <th className="px-4 py-3 font-bold">Examination</th>
                       <th className="px-4 py-3 font-bold">Score</th>
                       <th className="px-4 py-3 font-bold">%</th>
-                      <th className="px-4 py-3 font-bold">Attempted / Pass / Fail</th>
+                      <th className="px-4 py-3 font-bold">Questions (Att / Pass / Fail)</th>
+                      <th className="px-4 py-3 font-bold">Test Cases (Pass / Fail / Total)</th>
                       <th className="px-4 py-3 font-bold">Status</th>
                       <th className="px-4 py-3 font-bold text-right">Action</th>
                     </tr>
@@ -708,6 +1001,11 @@ export const CodingAdminReports: React.FC = () => {
                             <span className="text-emerald-700 font-bold">{row.questionsPassed} Pass</span> /{" "}
                             <span className="text-red-600 font-bold">{row.questionsFailed} Fail</span>
                           </td>
+                          <td className="px-4 py-3 font-mono text-[11px]">
+                            <span className="text-emerald-700 font-bold">{row.passedTestCases ?? 0}</span> /{" "}
+                            <span className="text-red-600 font-bold">{row.failedTestCases ?? 0}</span> /{" "}
+                            <span className="text-slate-600">{row.totalTestCases ?? 0}</span>
+                          </td>
                           <td className="px-4 py-3">
                             <Badge
                               className={
@@ -728,6 +1026,23 @@ export const CodingAdminReports: React.FC = () => {
                           </td>
                           <td className="px-4 py-3 text-right">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={evaluatingId === row.attemptId || evalModal.running}
+                                onClick={() =>
+                                  handleEvaluateSingleAttempt(row.attemptId, row.candidateName)
+                                }
+                                className="h-7 text-[11px] font-bold text-indigo-700 border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 gap-1"
+                                title="Re-run candidate code against all sample & hidden test cases"
+                              >
+                                {evaluatingId === row.attemptId ? (
+                                  <><Loader2 className="h-3 w-3 animate-spin" /> Evaluating...</>
+                                ) : (
+                                  <><Play className="h-3 w-3" /> Re-Run Tests</>
+                                )}
+                              </Button>
                               <Button
                                 type="button"
                                 size="sm"
@@ -953,21 +1268,49 @@ export const CodingAdminReports: React.FC = () => {
               </div>
               <div className="flex items-center gap-2">
                 {detailData && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={reattemptingId === detailData.attempt._id}
-                    onClick={() =>
-                      handleAllowReattempt(
-                        detailData.attempt._id,
-                        detailData.candidate.name,
-                        detailData.exam.examCode
-                      )
-                    }
-                    className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" /> Allow Reattempt
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={evaluatingId === detailData.attempt._id}
+                      onClick={() =>
+                        handleEvaluateSingleAttempt(
+                          detailData.attempt._id,
+                          detailData.candidate.name
+                        )
+                      }
+                      className="h-8 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1.5"
+                    >
+                      {evaluatingId === detailData.attempt._id ? (
+                        <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Evaluating All Cases...</>
+                      ) : (
+                        <><Play className="h-3.5 w-3.5" /> Re-Run All Test Cases</>
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => handleExportCandidateDetailExcel(detailData)}
+                      className="h-8 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold gap-1.5"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" /> Extract Detail Excel
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={reattemptingId === detailData.attempt._id}
+                      onClick={() =>
+                        handleAllowReattempt(
+                          detailData.attempt._id,
+                          detailData.candidate.name,
+                          detailData.exam.examCode
+                        )
+                      }
+                      className="h-8 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Allow Reattempt
+                    </Button>
+                  </>
                 )}
                 <button type="button" onClick={() => setDetailOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800">
                   <X className="h-4 w-4" />
@@ -1011,6 +1354,14 @@ export const CodingAdminReports: React.FC = () => {
                     <div className="text-[10px] font-bold uppercase text-indigo-600">Evaluated Outcome</div>
                     <div className="text-2xl font-black text-indigo-700 font-mono">
                       {detailData.attempt.totalScore} / {detailData.attempt.maxScore} ({detailData.attempt.percentage}%)
+                    </div>
+                    <div className="text-slate-700 font-mono text-[11px]">
+                      Test Cases:{" "}
+                      <strong className="text-emerald-700">{detailData.attempt.passedTestCases ?? 0} Passed</strong>
+                      {" • "}
+                      <strong className="text-red-600">{detailData.attempt.failedTestCases ?? 0} Failed</strong>
+                      {" / "}
+                      <span>{detailData.attempt.totalTestCases ?? 0} Total</span>
                     </div>
                     <div className="text-slate-600">
                       Security Events: <strong>{detailData.attempt.violationCount}</strong>
@@ -1089,6 +1440,72 @@ export const CodingAdminReports: React.FC = () => {
                           )}
 
                           <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                            <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                              <span>Test Case Execution Results ({activeDetailQuestion.passedCases ?? 0}/{activeDetailQuestion.totalCases ?? 0} Passed)</span>
+                              <span className="font-mono text-[11px] text-indigo-700">
+                                {activeDetailQuestion.awardedScore} / {activeDetailQuestion.maxMarks} Marks
+                              </span>
+                            </div>
+                            {(activeDetailQuestion.testCaseBreakdown || []).length === 0 ? (
+                              <div className="text-xs text-slate-400">No test cases executed yet. Click Re-Run All Test Cases above.</div>
+                            ) : (
+                              <div className="overflow-x-auto max-h-60 overflow-y-auto border border-slate-100 rounded-lg">
+                                <table className="w-full text-[11px] text-left">
+                                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                                    <tr>
+                                      <th className="px-2.5 py-1.5 font-bold">Case</th>
+                                      <th className="px-2.5 py-1.5 font-bold">Status</th>
+                                      <th className="px-2.5 py-1.5 font-bold">Marks</th>
+                                      <th className="px-2.5 py-1.5 font-bold">Input</th>
+                                      <th className="px-2.5 py-1.5 font-bold">Expected</th>
+                                      <th className="px-2.5 py-1.5 font-bold">Actual / Error</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {(activeDetailQuestion.testCaseBreakdown || []).map((tc) => (
+                                      <tr key={tc.testCaseId} className={tc.passed ? "bg-emerald-50/30" : "bg-red-50/30"}>
+                                        <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">
+                                          #{tc.caseNumber}{" "}
+                                          <span className="text-[9px] uppercase text-slate-400">
+                                            ({tc.isHidden ? "Hidden" : "Sample"})
+                                          </span>
+                                        </td>
+                                        <td className="px-2.5 py-1.5">
+                                          <Badge
+                                            className={
+                                              tc.passed
+                                                ? "bg-emerald-100 text-emerald-800 text-[9px]"
+                                                : "bg-red-100 text-red-800 text-[9px]"
+                                            }
+                                          >
+                                            {tc.status}
+                                          </Badge>
+                                        </td>
+                                        <td className="px-2.5 py-1.5 font-mono font-bold whitespace-nowrap">
+                                          {tc.marksAwarded}/{tc.maxMarks}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 font-mono max-w-[140px] truncate" title={tc.input}>
+                                          {tc.input || "—"}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 font-mono max-w-[140px] truncate" title={tc.expectedOutput}>
+                                          {tc.expectedOutput || "—"}
+                                        </td>
+                                        <td className="px-2.5 py-1.5 font-mono max-w-[180px] truncate text-slate-700" title={tc.errorOutput || tc.actualOutput}>
+                                          {tc.errorOutput ? (
+                                            <span className="text-red-700">{tc.errorOutput}</span>
+                                          ) : (
+                                            tc.actualOutput || "—"
+                                          )}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
                             <div className="text-xs font-bold text-slate-800">
                               Submission History ({activeDetailQuestion.submissionHistory.length})
                             </div>
@@ -1146,6 +1563,234 @@ export const CodingAdminReports: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 4. Live One-by-One Admin Re-Evaluation Progress Modal */}
+      {evalModal.open && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden text-left">
+            <div className="flex items-center justify-between px-6 py-4 bg-slate-900 text-white border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                {evalModal.running ? (
+                  <Loader2 className="h-5 w-5 text-indigo-400 animate-spin" />
+                ) : evalModal.failedCount > 0 ? (
+                  <AlertTriangle className="h-5 w-5 text-amber-400" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                )}
+                <div>
+                  <h3 className="text-sm font-black">Re-Running Code Against All Test Cases</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Executing saved &amp; submitted Java solutions sequentially and calculating exact marks
+                  </p>
+                </div>
+              </div>
+              <Badge className="bg-indigo-500/20 text-indigo-200 border border-indigo-400/30 font-mono text-xs">
+                {evalModal.processed} / {evalModal.total}
+              </Badge>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+                  <span>
+                    {evalModal.running
+                      ? "Evaluating candidates sequentially..."
+                      : evalModal.stopped
+                        ? "Evaluation stopped by admin"
+                        : "Evaluation completed"}
+                  </span>
+                  <span>
+                    {evalModal.total > 0
+                      ? Math.round((evalModal.processed / evalModal.total) * 100)
+                      : 0}
+                    %
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                  <div
+                    className="h-full bg-indigo-600 transition-all duration-300"
+                    style={{
+                      width: `${
+                        evalModal.total > 0
+                          ? Math.round((evalModal.processed / evalModal.total) * 100)
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setEvalModal((prev) => ({ ...prev, filter: "all" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      evalModal.filter === "all"
+                        ? "bg-slate-800 text-white border-slate-800"
+                        : "bg-white text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    All: {evalModal.total}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEvalModal((prev) => ({ ...prev, filter: "done" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      evalModal.filter === "done"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    }`}
+                  >
+                    Evaluated: {evalModal.doneCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEvalModal((prev) => ({ ...prev, filter: "failed" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      evalModal.filter === "failed"
+                        ? "bg-red-600 text-white border-red-600"
+                        : "bg-red-50 text-red-700 border-red-200"
+                    }`}
+                  >
+                    Failed: {evalModal.failedCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEvalModal((prev) => ({ ...prev, filter: "queued" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      evalModal.filter === "queued"
+                        ? "bg-blue-600 text-white border-blue-600"
+                        : "bg-blue-50 text-blue-700 border-blue-200"
+                    }`}
+                  >
+                    Remaining: {Math.max(0, evalModal.total - evalModal.processed)}
+                  </button>
+                </div>
+              </div>
+
+              {evalModal.running && evalModal.currentEmail && (
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center gap-3">
+                  <Loader2 className="h-5 w-5 text-indigo-600 animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-extrabold text-indigo-900 uppercase">
+                      Evaluating ({evalModal.processed + 1} of {evalModal.total})
+                    </div>
+                    <div className="text-xs font-bold text-slate-800 truncate">
+                      {evalModal.currentName}{" "}
+                      <span className="font-mono text-[11px] text-indigo-700">
+                        ({evalModal.currentEmail})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {evalModal.items
+                  .map((it, idx) => ({ it, idx }))
+                  .filter(({ it }) => {
+                    if (evalModal.filter === "done") return it.status === "done";
+                    if (evalModal.filter === "failed") return it.status === "failed";
+                    if (evalModal.filter === "queued") return it.status === "queued" || it.status === "running";
+                    return true;
+                  })
+                  .map(({ it, idx }) => (
+                    <div
+                      key={`${it.attemptId}-${idx}`}
+                      className={`px-3 py-2 flex items-center justify-between gap-3 text-xs ${
+                        it.status === "running" ? "bg-indigo-50/70" : "bg-white"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-slate-800 truncate">
+                          <span className="text-[10px] font-mono text-slate-400 mr-1.5">#{idx + 1}</span>
+                          {it.candidateName}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 truncate">
+                          {it.candidateEmail} • {it.examCode}
+                        </div>
+                        {it.error && <div className="text-[10px] text-red-600 mt-0.5">{it.error}</div>}
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        {it.status === "done" && (
+                          <span className="font-mono text-[11px] font-bold text-slate-800">
+                            {it.score}/{it.maxScore} ({it.passedTC}/{it.totalTC} TC)
+                          </span>
+                        )}
+                        {it.status === "running" && (
+                          <Badge className="bg-indigo-100 text-indigo-700 text-[10px] gap-1">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Running
+                          </Badge>
+                        )}
+                        {it.status === "done" && (
+                          <Badge className="bg-emerald-100 text-emerald-800 text-[10px] gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Done
+                          </Badge>
+                        )}
+                        {it.status === "failed" && (
+                          <Badge className="bg-red-100 text-red-800 text-[10px] gap-1">
+                            <XCircle className="h-3 w-3" /> Failed
+                          </Badge>
+                        )}
+                        {it.status === "queued" && (
+                          <Badge className="bg-slate-100 text-slate-500 text-[10px] gap-1">
+                            <Clock className="h-3 w-3" /> Queued
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                {evalModal.running ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      evalAbortRef.current = true;
+                    }}
+                    className="text-xs font-bold rounded-xl"
+                  >
+                    Stop Evaluation
+                  </Button>
+                ) : (
+                  <>
+                    {evalModal.failedCount > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          const failedRows = evalModal.items
+                            .filter((it) => it.status === "failed" || it.status === "queued")
+                            .map((it) => ({
+                              attemptId: it.attemptId,
+                              candidateName: it.candidateName,
+                              candidateEmail: it.candidateEmail,
+                              examCode: it.examCode,
+                            }));
+                          runSequentialEvaluation(failedRows);
+                        }}
+                        className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl gap-1.5"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" /> Retry Failed ({evalModal.failedCount})
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setEvalModal((prev) => ({ ...prev, open: false }))}
+                      className="text-xs font-bold rounded-xl"
+                    >
+                      Close
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

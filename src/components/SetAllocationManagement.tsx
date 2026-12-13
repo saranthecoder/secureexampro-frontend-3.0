@@ -231,7 +231,7 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
           <CardContent className="p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                <FileCode className="h-4 w-4 text-amber-600" /> Select Assessment Paper
+                <FileCode className="h-4 w-4 text-amber-600" /> Select NotePad Code Drive
               </span>
               {currentExam && (
                 <Badge className="bg-amber-100 text-amber-900 border-amber-300 text-[10px] font-mono">

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Mic,
@@ -15,18 +15,24 @@ import {
   Tag,
   Layers,
   Lock,
+  Unlock,
   KeyRound,
   CheckCircle2,
   Clock,
   BookOpen,
   Play,
+  Mail,
+  RotateCcw,
+  Loader2,
+  XCircle,
+  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { CardListSkeleton, KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
-import { codingApi, getCodingToken } from "@/services/codingApi";
+import { isCodingTokenValid, getCodingToken } from "@/services/codingApi";
 import { interviewApi } from "@/services/interviewApi";
 import {
   InterviewCategoryItem,
@@ -38,6 +44,7 @@ import { InterviewQuestionEditorModal } from "./InterviewQuestionEditorModal";
 import { InterviewQuestionPreviewModal } from "./InterviewQuestionPreviewModal";
 import { InterviewTemplateModal } from "./InterviewTemplateModal";
 import { InterviewAssignModal } from "./InterviewAssignModal";
+import { isQaTestCandidateRow } from "@/utils/qaEmailFilter";
 import { InterviewAnalyticsDashboard } from "./InterviewAnalyticsDashboard";
 import Swal from "sweetalert2";
 
@@ -45,13 +52,67 @@ type HubTab = "templates" | "questions" | "categories" | "analytics";
 
 export const InterviewManagementHub: React.FC = () => {
   const navigate = useNavigate();
-  const [hasToken, setHasToken] = useState(!!getCodingToken());
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authenticating, setAuthenticating] = useState(false);
+  const [hasToken, setHasToken] = useState(() => isCodingTokenValid(getCodingToken()));
+  const [resolvingSession, setResolvingSession] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<HubTab>("templates");
+  const [activeTab, setActiveTabState] = useState<HubTab>(() => {
+    const saved =
+      typeof window !== "undefined" ? sessionStorage.getItem("sep_interview_hub_tab") : null;
+    return saved === "templates" || saved === "questions" || saved === "categories" || saved === "analytics"
+      ? saved
+      : "templates";
+  });
+  const setActiveTab = useCallback((next: HubTab) => {
+    setActiveTabState(next);
+    try {
+      sessionStorage.setItem("sep_interview_hub_tab", next);
+    } catch {}
+  }, []);
   const [loading, setLoading] = useState(false);
+  const [togglingReleaseId, setTogglingReleaseId] = useState<string | null>(null);
+  const [preparingMailTplId, setPreparingMailTplId] = useState<string | null>(null);
+
+  type HubMailStatus = "queued" | "sending" | "success" | "failed";
+  interface HubMailItem {
+    sessionId: string;
+    candidateName: string;
+    candidateEmail: string;
+    interviewCode: string;
+    status: HubMailStatus;
+    totalScore?: number | null;
+    maxScore?: number | null;
+    error?: string;
+  }
+  const mailAbortRef = useRef(false);
+  const [mailModal, setMailModal] = useState<{
+    open: boolean;
+    sending: boolean;
+    stopped: boolean;
+    title: string;
+    subtitle: string;
+    total: number;
+    processed: number;
+    successCount: number;
+    failedCount: number;
+    currentName: string;
+    currentEmail: string;
+    filter: "all" | "success" | "failed" | "remaining";
+    items: HubMailItem[];
+  }>({
+    open: false,
+    sending: false,
+    stopped: false,
+    title: "",
+    subtitle: "",
+    total: 0,
+    processed: 0,
+    successCount: 0,
+    failedCount: 0,
+    currentName: "",
+    currentEmail: "",
+    filter: "all",
+    items: [],
+  });
 
   const [categories, setCategories] = useState<InterviewCategoryItem[]>([]);
   const [questions, setQuestions] = useState<InterviewQuestionItem[]>([]);
@@ -95,6 +156,21 @@ export const InterviewManagementHub: React.FC = () => {
       setTemplates(tplRes.templates || []);
     } catch (err: any) {
       if (err?.response?.status === 401) {
+        const refreshed = await interviewApi.ensureAdminSession(true);
+        if (refreshed) {
+          try {
+            const [catRes, qRes, tplRes] = await Promise.all([
+              interviewApi.listCategories(),
+              interviewApi.listQuestions({ includeArchived: true }),
+              interviewApi.listTemplates(),
+            ]);
+            setCategories(catRes.categories || []);
+            setQuestions(qRes.questions || []);
+            setTemplates(tplRes.templates || []);
+            setHasToken(true);
+            return;
+          } catch {}
+        }
         setHasToken(false);
       } else {
         console.error("Failed to load AI Interview hub:", err);
@@ -105,29 +181,21 @@ export const InterviewManagementHub: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    setResolvingSession(true);
     interviewApi.ensureAdminSession().then((ok) => {
-      if (ok || getCodingToken()) {
-        setHasToken(true);
-      }
+      if (!active) return;
+      setHasToken(Boolean(ok || isCodingTokenValid(getCodingToken())));
+      setResolvingSession(false);
     });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     if (hasToken) loadAll();
   }, [hasToken, loadAll]);
-
-  const handleManualUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthenticating(true);
-    try {
-      await codingApi.issueToken({ email: authEmail.trim(), password: authPassword });
-      setHasToken(true);
-    } catch (err: any) {
-      Swal.fire("Authentication Failed", err?.response?.data?.message || "Invalid credentials.", "error");
-    } finally {
-      setAuthenticating(false);
-    }
-  };
 
   const filteredQuestions = useMemo(() => {
     const qLower = searchTerm.trim().toLowerCase();
@@ -209,6 +277,235 @@ export const InterviewManagementHub: React.FC = () => {
     }
   };
 
+  const handleToggleTemplateRelease = async (tpl: InterviewTemplateItem) => {
+    setTogglingReleaseId(tpl._id);
+    try {
+      const res = await interviewApi.toggleTemplateResultRelease(tpl._id, !tpl.isResultReleased);
+      await loadAll();
+      Swal.fire({
+        title: res.isResultReleased ? "Scores Released!" : "Scores Hidden!",
+        text: res.isResultReleased
+          ? `${tpl.title} interview scores & reports are now visible to candidates.`
+          : `${tpl.title} interview scores are now hidden from candidates.`,
+        icon: "success",
+        timer: 1700,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire("Release Update Failed", err?.response?.data?.message || "Unable to update score release status.", "error");
+    } finally {
+      setTogglingReleaseId(null);
+    }
+  };
+
+  const runInterviewMailDispatch = async (
+    targets: Array<{ sessionId: string; candidateName: string; candidateEmail: string; interviewCode: string }>,
+    title: string,
+    subtitle: string
+  ) => {
+    if (targets.length === 0) return;
+    mailAbortRef.current = false;
+    const initialItems: HubMailItem[] = targets.map((t) => ({
+      sessionId: t.sessionId,
+      candidateName: t.candidateName || t.candidateEmail,
+      candidateEmail: t.candidateEmail,
+      interviewCode: t.interviewCode,
+      status: "queued",
+    }));
+
+    setMailModal({
+      open: true,
+      sending: true,
+      stopped: false,
+      title,
+      subtitle,
+      total: initialItems.length,
+      processed: 0,
+      successCount: 0,
+      failedCount: 0,
+      currentName: "",
+      currentEmail: "",
+      filter: "all",
+      items: initialItems,
+    });
+
+    for (let i = 0; i < initialItems.length; i++) {
+      if (mailAbortRef.current) {
+        setMailModal((prev) => ({
+          ...prev,
+          sending: false,
+          stopped: true,
+          currentName: "",
+          currentEmail: "",
+        }));
+        return;
+      }
+
+      const item = initialItems[i];
+      setMailModal((prev) => ({
+        ...prev,
+        currentName: item.candidateName,
+        currentEmail: item.candidateEmail,
+        items: prev.items.map((it, idx) => (idx === i ? { ...it, status: "sending" } : it)),
+      }));
+
+      try {
+        const res = await interviewApi.sendCandidateReportEmail(item.sessionId);
+        setMailModal((prev) => ({
+          ...prev,
+          processed: prev.processed + 1,
+          successCount: prev.successCount + 1,
+          items: prev.items.map((it, idx) =>
+            idx === i
+              ? { ...it, status: "success", totalScore: res.totalScore, maxScore: res.maxScore }
+              : it
+          ),
+        }));
+      } catch (err: any) {
+        const msg = err?.response?.data?.message || err?.message || "Mail dispatch failed";
+        setMailModal((prev) => ({
+          ...prev,
+          processed: prev.processed + 1,
+          failedCount: prev.failedCount + 1,
+          items: prev.items.map((it, idx) =>
+            idx === i ? { ...it, status: "failed", error: msg } : it
+          ),
+        }));
+      }
+    }
+
+    setMailModal((prev) => ({
+      ...prev,
+      sending: false,
+      currentName: "",
+      currentEmail: "",
+    }));
+    void loadAll();
+  };
+
+  const handleViewTemplateSentMailData = async (tpl: InterviewTemplateItem) => {
+    setPreparingMailTplId(tpl._id);
+    try {
+      const ov = await interviewApi.getAdminAnalyticsOverview({ templateId: tpl._id });
+      const rawRows = ov?.candidateReports || [];
+      const rows = rawRows.filter((r) => !isQaTestCandidateRow(r));
+      if (rows.length === 0) {
+        Swal.fire(
+          "No Completed Interviews",
+          rawRows.length > 0
+            ? `Only Admin/Examiner QA test interviews were found for [${tpl.interviewCode}] ${tpl.title}.`
+            : `No completed AI interview reports found for [${tpl.interviewCode}] ${tpl.title} yet.`,
+          "info"
+        );
+        return;
+      }
+
+      const items: HubMailItem[] = rows.map((r) => ({
+        sessionId: r.sessionId,
+        candidateName: r.candidateName || r.candidateEmail || "Candidate",
+        candidateEmail: r.candidateEmail || "",
+        interviewCode: r.interviewCode || tpl.interviewCode,
+        status: r.isEmailed ? "success" : "queued",
+        totalScore: r.totalScore,
+        maxScore: r.maxScore,
+        error: !r.isEmailed && r.emailError ? r.emailError : undefined,
+      }));
+      const successCount = items.filter((it) => it.status === "success").length;
+
+      setMailModal({
+        open: true,
+        sending: false,
+        stopped: false,
+        title: `Mail Delivery Status — [${tpl.interviewCode}] ${tpl.title}`,
+        subtitle: `${successCount} sent, ${Math.max(0, items.length - successCount)} pending out of ${items.length} eligible candidates`,
+        total: items.length,
+        processed: successCount,
+        successCount,
+        failedCount: 0,
+        currentName: "",
+        currentEmail: "",
+        filter: "all",
+        items,
+      });
+    } catch (err: any) {
+      Swal.fire("Error", err?.response?.data?.message || "Failed to load sent mail details.", "error");
+    } finally {
+      setPreparingMailTplId(null);
+    }
+  };
+
+  const handleSendTemplateScoreMails = async (tpl: InterviewTemplateItem) => {
+    setPreparingMailTplId(tpl._id);
+    try {
+      const ov = await interviewApi.getAdminAnalyticsOverview({ templateId: tpl._id });
+      const rawRows = ov?.candidateReports || [];
+      const rows = rawRows.filter((r) => !isQaTestCandidateRow(r));
+      if (rows.length === 0) {
+        Swal.fire(
+          "No Completed Interviews",
+          rawRows.length > 0
+            ? `Only Admin/Examiner QA test interviews were found for [${tpl.interviewCode}] ${tpl.title}. No student reports are eligible for score emails yet.`
+            : `No completed AI interview reports found for [${tpl.interviewCode}] ${tpl.title} yet.`,
+          "info"
+        );
+        return;
+      }
+
+      const sentCount = rows.filter((r) => r.isEmailed).length;
+      const pendingRows = rows.filter((r) => !r.isEmailed);
+      let rowsToSend = rows;
+
+      if (sentCount > 0 && pendingRows.length > 0) {
+        const choice = await Swal.fire({
+          title: `Dispatch Interview Scorecards — [${tpl.interviewCode}]`,
+          html: `<b>${sentCount}</b> candidate(s) have already received their interview scorecard mail, and <b>${pendingRows.length}</b> candidate(s) are pending.<br/><br/>Choose whether to email pending students only or resend to everyone:`,
+          icon: "question",
+          showDenyButton: true,
+          showCancelButton: true,
+          confirmButtonColor: "#4f46e5",
+          denyButtonColor: "#0f766e",
+          confirmButtonText: `Send Pending Only (${pendingRows.length})`,
+          denyButtonText: `Resend All (${rows.length})`,
+        });
+        if (choice.isConfirmed) {
+          rowsToSend = pendingRows;
+        } else if (choice.isDenied) {
+          rowsToSend = rows;
+        } else {
+          return;
+        }
+      } else {
+        const confirm = await Swal.fire({
+          title:
+            sentCount === rows.length
+              ? `Resend All Interview Scorecards (${rows.length})?`
+              : `Send Detailed Scorecards for [${tpl.interviewCode}]?`,
+          html: `This will manually email detailed Saru AI interview scorecards &amp; rubric feedback to <b>${rows.length}</b> candidate(s) one by one.`,
+          icon: "question",
+          showCancelButton: true,
+          confirmButtonColor: "#4f46e5",
+          confirmButtonText: `Yes, Send Scorecards (${rows.length})`,
+        });
+        if (!confirm.isConfirmed) return;
+      }
+
+      await runInterviewMailDispatch(
+        rowsToSend.map((r) => ({
+          sessionId: r.sessionId,
+          candidateName: r.candidateName || r.candidateEmail || "Candidate",
+          candidateEmail: r.candidateEmail || "",
+          interviewCode: r.interviewCode || tpl.interviewCode,
+        })),
+        `Dispatching Scorecards — [${tpl.interviewCode}] ${tpl.title}`,
+        "Sending detailed AI interview scorecards & feedback sequentially"
+      );
+    } catch (err: any) {
+      Swal.fire("Error", err?.response?.data?.message || "Failed to load candidates for mail dispatch.", "error");
+    } finally {
+      setPreparingMailTplId(null);
+    }
+  };
+
   const handleDeleteTemplate = async (tpl: InterviewTemplateItem) => {
     const confirm = await Swal.fire({
       title: "Delete Interview Template?",
@@ -252,38 +549,49 @@ export const InterviewManagementHub: React.FC = () => {
     }
   };
 
+  if (resolvingSession) {
+    return (
+      <div className="space-y-3">
+        <KpiGridSkeleton count={4} compact />
+        <CardListSkeleton rows={4} />
+      </div>
+    );
+  }
+
   if (!hasToken) {
     return (
       <Card className="max-w-md mx-auto mt-10 border-slate-200 shadow-sm">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <KeyRound className="h-5 w-5 text-indigo-600" />
-            Unlock AI Voice Interview Admin
+            Admin Session Expired
           </CardTitle>
           <CardDescription className="text-xs">
-            Sign in with your Examiner or Core Admin password to manage interview templates and confidential evaluation rubrics.
+            Your authorization token has expired. Click below to reconnect your Admin session.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={handleManualUnlock} className="space-y-3 text-left">
-            <Input
-              type="email"
-              required
-              placeholder="Examiner or Admin email"
-              value={authEmail}
-              onChange={(e) => setAuthEmail(e.target.value)}
-            />
-            <Input
-              type="password"
-              required
-              placeholder="Password"
-              value={authPassword}
-              onChange={(e) => setAuthPassword(e.target.value)}
-            />
-            <Button type="submit" disabled={authenticating} className="w-full bg-indigo-600 hover:bg-indigo-700">
-              {authenticating ? "Authenticating..." : "Authenticate & Open Hub"}
-            </Button>
-          </form>
+        <CardContent className="flex gap-2">
+          <Button
+            type="button"
+            onClick={async () => {
+              setResolvingSession(true);
+              const ok = await interviewApi.ensureAdminSession(true);
+              setHasToken(ok);
+              setResolvingSession(false);
+              if (!ok) navigate("/coreadmin-login");
+            }}
+            className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-xs font-bold"
+          >
+            Reconnect Session
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => navigate("/coreadmin-login")}
+            className="text-xs font-bold"
+          >
+            Go to Login
+          </Button>
         </CardContent>
       </Card>
     );
@@ -379,9 +687,9 @@ export const InterviewManagementHub: React.FC = () => {
       )}
 
       {/* Subtab Navigation + Search Filter */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4 shadow-sm">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-          <div className="inline-flex bg-slate-100 p-1 rounded-xl gap-1">
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3">
+          <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-xl gap-1">
             {(
               [
                 ["templates", `Interview Templates (${templates.length})`],
@@ -393,7 +701,7 @@ export const InterviewManagementHub: React.FC = () => {
               <button
                 key={tabId}
                 onClick={() => setActiveTab(tabId)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-all ${
                   activeTab === tabId
                     ? "bg-white text-indigo-700 shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
@@ -403,55 +711,55 @@ export const InterviewManagementHub: React.FC = () => {
               </button>
             ))}
           </div>
-
-          {activeTab !== "categories" && activeTab !== "analytics" && (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
-                <Input
-                  placeholder="Search title, code, or topic..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 h-9 text-xs w-56"
-                />
-              </div>
-              <select
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className="h-9 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white"
-              >
-                <option value="ALL">All Categories</option>
-                {categories.map((c) => (
-                  <option key={c._id} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={difficultyFilter}
-                onChange={(e) => setDifficultyFilter(e.target.value)}
-                className="h-9 px-2.5 rounded-md border border-slate-200 text-xs font-semibold bg-white"
-              >
-                <option value="ALL">All Difficulties</option>
-                <option value="Easy">Easy</option>
-                <option value="Medium">Medium</option>
-                <option value="Hard">Hard</option>
-                {activeTab === "templates" && <option value="Mixed">Mixed</option>}
-              </select>
-              {activeTab === "questions" && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={showArchivedQuestions ? "default" : "outline"}
-                  onClick={() => setShowArchivedQuestions((v) => !v)}
-                  className="h-9 text-xs font-bold"
-                >
-                  {showArchivedQuestions ? "Viewing Archived" : "Show Archived"}
-                </Button>
-              )}
-            </div>
-          )}
         </div>
+
+        {activeTab !== "categories" && activeTab !== "analytics" && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <Input
+                placeholder="Search title, code, or topic..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-8 h-9 text-xs w-full"
+              />
+            </div>
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="h-9 px-3 rounded-md border border-slate-200 text-xs font-semibold bg-white min-w-[160px]"
+            >
+              <option value="ALL">All Categories</option>
+              {categories.map((c) => (
+                <option key={c._id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={difficultyFilter}
+              onChange={(e) => setDifficultyFilter(e.target.value)}
+              className="h-9 px-3 rounded-md border border-slate-200 text-xs font-semibold bg-white min-w-[140px]"
+            >
+              <option value="ALL">All Difficulties</option>
+              <option value="Easy">Easy</option>
+              <option value="Medium">Medium</option>
+              <option value="Hard">Hard</option>
+              {activeTab === "templates" && <option value="Mixed">Mixed</option>}
+            </select>
+            {activeTab === "questions" && (
+              <Button
+                type="button"
+                size="sm"
+                variant={showArchivedQuestions ? "default" : "outline"}
+                onClick={() => setShowArchivedQuestions((v) => !v)}
+                className="h-9 text-xs font-bold whitespace-nowrap"
+              >
+                {showArchivedQuestions ? "Viewing Archived" : "Show Archived"}
+              </Button>
+            )}
+          </div>
+        )}
 
         {/* TAB 1: INTERVIEW TEMPLATES */}
         {activeTab === "templates" && (
@@ -469,18 +777,18 @@ export const InterviewManagementHub: React.FC = () => {
                 <table className="w-full text-xs text-slate-700">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-bold text-slate-400 text-left">
-                      <th className="px-4 py-3">Interview &amp; Category</th>
-                      <th className="px-4 py-3">Code</th>
-                      <th className="px-4 py-3 text-center">Duration / Questions</th>
-                      <th className="px-4 py-3 text-center">Marks (Pass / Total)</th>
-                      <th className="px-4 py-3 text-center">Assigned / Status</th>
-                      <th className="px-4 py-3 text-right">Actions</th>
+                      <th className="px-3 py-3">Interview &amp; Category</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Code</th>
+                      <th className="px-3 py-3 text-center whitespace-nowrap">Duration / Qs</th>
+                      <th className="px-3 py-3 text-center whitespace-nowrap">Marks</th>
+                      <th className="px-3 py-3 text-center whitespace-nowrap">Status</th>
+                      <th className="px-3 py-3 text-right whitespace-nowrap">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredTemplates.map((tpl) => (
                       <tr key={tpl._id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3.5">
+                        <td className="px-3 py-3">
                           <div className="font-bold text-slate-900">{tpl.title}</div>
                           <div className="flex flex-wrap items-center gap-1.5 mt-1">
                             <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[10px]">
@@ -494,19 +802,19 @@ export const InterviewManagementHub: React.FC = () => {
                             </span>
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 font-mono font-bold text-indigo-700">
+                        <td className="px-3 py-3 font-mono font-bold text-indigo-700 whitespace-nowrap">
                           {tpl.interviewCode}
                         </td>
-                        <td className="px-4 py-3.5 text-center">
+                        <td className="px-3 py-3 text-center whitespace-nowrap">
                           <div className="font-bold text-slate-800">{tpl.totalDurationMinutes} mins</div>
                           <div className="text-[10px] text-slate-500">
                             {tpl.questionSequence?.length || 0} / {tpl.numberOfQuestions} Qs • Max {tpl.maxAnswerDurationSeconds}s
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 text-center font-bold">
+                        <td className="px-3 py-3 text-center font-bold whitespace-nowrap">
                           {tpl.passingMarks} / {tpl.totalMarks}
                         </td>
-                        <td className="px-4 py-3.5 text-center space-y-1">
+                        <td className="px-3 py-3 text-center space-y-1 whitespace-nowrap">
                           <div>
                             <Badge
                               className={`text-[10px] ${
@@ -522,16 +830,16 @@ export const InterviewManagementHub: React.FC = () => {
                             {tpl.assignedCandidates?.length || 0} students • {tpl.assignedBatches?.length || 0} batches
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 text-right">
-                          <div className="inline-flex flex-wrap gap-1.5 justify-end">
+                        <td className="px-3 py-3 text-right">
+                          <div className="inline-flex items-center gap-1 justify-end whitespace-nowrap">
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => navigate(`/interview/${tpl._id}`)}
-                              className="h-8 px-2 text-xs font-semibold text-emerald-700 border-emerald-200 bg-emerald-50 hover:bg-emerald-100"
+                              className="h-7 px-2 text-[11px] font-semibold text-emerald-700 border-emerald-200 bg-emerald-50 hover:bg-emerald-100 gap-1"
                               title="Test Saru AI Interview as a Student"
                             >
-                              <Play className="h-3.5 w-3.5 mr-1 fill-current" /> Test
+                              <Play className="h-3 w-3 fill-current" /> Test
                             </Button>
                             <Button
                               size="sm"
@@ -540,15 +848,73 @@ export const InterviewManagementHub: React.FC = () => {
                                 setAssignTargetTemplate(tpl);
                                 setAssignModalOpen(true);
                               }}
-                              className="h-8 px-2 text-xs font-semibold text-indigo-700 border-indigo-200 bg-indigo-50 hover:bg-indigo-100"
+                              className="h-7 px-2 text-[11px] font-semibold text-indigo-700 border-indigo-200 bg-indigo-50 hover:bg-indigo-100 gap-1"
                             >
-                              <Users className="h-3.5 w-3.5 mr-1" /> Assign
+                              <Users className="h-3 w-3" /> Assign
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={togglingReleaseId === tpl._id}
+                              onClick={() => handleToggleTemplateRelease(tpl)}
+                              className={`h-7 px-2 text-[11px] font-bold gap-1 ${
+                                tpl.isResultReleased
+                                  ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                                  : "bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100"
+                              }`}
+                              title="Release or hide AI interview scores in Student Portal"
+                            >
+                              {tpl.isResultReleased ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                              {tpl.isResultReleased ? "Released" : "Release"}
+                            </Button>
+                            {(tpl.mailStats?.emailedCount || 0) > 0 && (
+                              <button
+                                type="button"
+                                disabled={preparingMailTplId === tpl._id || mailModal.sending}
+                                onClick={() => handleViewTemplateSentMailData(tpl)}
+                                title="View sent & pending mail delivery details"
+                                className={`h-7 px-2 text-[11px] gap-1 font-bold rounded-md border inline-flex items-center whitespace-nowrap transition ${
+                                  (tpl.mailStats?.pendingCount || 0) === 0
+                                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                    : "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                }`}
+                              >
+                                <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                <span>
+                                  Mails Sent: {tpl.mailStats?.emailedCount}/{tpl.mailStats?.totalResults}
+                                </span>
+                              </button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={preparingMailTplId === tpl._id || mailModal.sending}
+                              onClick={() => handleSendTemplateScoreMails(tpl)}
+                              className={`h-7 px-2 text-[11px] font-bold gap-1 ${
+                                (tpl.mailStats?.emailedCount || 0) > 0
+                                  ? "bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100"
+                                  : "bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100"
+                              }`}
+                              title={
+                                (tpl.mailStats?.emailedCount || 0) > 0
+                                  ? "Resend interview scorecards or email pending candidates"
+                                  : "Send detailed AI interview scorecards to candidates via email"
+                              }
+                            >
+                              {preparingMailTplId === tpl._id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (tpl.mailStats?.emailedCount || 0) > 0 ? (
+                                <RotateCcw className="h-3 w-3" />
+                              ) : (
+                                <Mail className="h-3 w-3" />
+                              )}
+                              <span>{(tpl.mailStats?.emailedCount || 0) > 0 ? "Resend Mail" : "Send Mails"}</span>
                             </Button>
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => handleToggleTemplate(tpl)}
-                              className="h-8 px-2 text-xs font-semibold"
+                              className="h-7 w-7 p-0 text-xs font-semibold"
                               title={tpl.isEnabled ? "Disable Interview" : "Enable Interview"}
                             >
                               <Power className="h-3.5 w-3.5" />
@@ -560,7 +926,8 @@ export const InterviewManagementHub: React.FC = () => {
                                 setEditingTemplate(tpl);
                                 setTemplateModalOpen(true);
                               }}
-                              className="h-8 px-2 text-xs font-semibold text-amber-700"
+                              className="h-7 w-7 p-0 text-xs font-semibold text-amber-700"
+                              title="Edit Template"
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
@@ -568,7 +935,8 @@ export const InterviewManagementHub: React.FC = () => {
                               size="sm"
                               variant="outline"
                               onClick={() => handleDeleteTemplate(tpl)}
-                              className="h-8 px-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                              className="h-7 w-7 p-0 text-xs font-semibold text-red-600 hover:bg-red-50"
+                              title="Delete Template"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
@@ -790,6 +1158,237 @@ export const InterviewManagementHub: React.FC = () => {
         template={assignTargetTemplate}
         onSaved={loadAll}
       />
+
+      {/* Live One-by-One AI Interview Scorecard Mail Dispatch Modal */}
+      {mailModal.open && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden text-left">
+            <div className="flex items-center justify-between px-6 py-4 bg-slate-900 text-white border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                {mailModal.sending ? (
+                  <Loader2 className="h-5 w-5 text-blue-400 animate-spin" />
+                ) : mailModal.failedCount > 0 ? (
+                  <AlertTriangle className="h-5 w-5 text-amber-400" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                )}
+                <div>
+                  <h3 className="text-sm font-black">{mailModal.title}</h3>
+                  <p className="text-[11px] text-slate-400">{mailModal.subtitle}</p>
+                </div>
+              </div>
+              <Badge className="bg-blue-500/20 text-blue-200 border border-blue-400/30 font-mono text-xs">
+                {mailModal.processed} / {mailModal.total}
+              </Badge>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-600">
+                  <span>
+                    {mailModal.sending
+                      ? "Sending AI interview scorecard emails sequentially..."
+                      : mailModal.stopped
+                        ? "Mail dispatch stopped by admin"
+                        : "Mail delivery log"}
+                  </span>
+                  <span>
+                    {mailModal.total > 0
+                      ? Math.round((mailModal.processed / mailModal.total) * 100)
+                      : 0}
+                    %
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-300"
+                    style={{
+                      width: `${
+                        mailModal.total > 0
+                          ? Math.round((mailModal.processed / mailModal.total) * 100)
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "all" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "all"
+                        ? "bg-slate-800 text-white border-slate-800"
+                        : "bg-white text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    All: {mailModal.total}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "success" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "success"
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    }`}
+                  >
+                    Sent: {mailModal.successCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "failed" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "failed"
+                        ? "bg-red-600 text-white border-red-600"
+                        : "bg-red-50 text-red-700 border-red-200"
+                    }`}
+                  >
+                    Failed: {mailModal.failedCount}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMailModal((prev) => ({ ...prev, filter: "remaining" }))}
+                    className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${
+                      mailModal.filter === "remaining"
+                        ? "bg-blue-600 text-white border-blue-600"
+                        : "bg-blue-50 text-blue-700 border-blue-200"
+                    }`}
+                  >
+                    Remaining: {Math.max(0, mailModal.total - mailModal.successCount)}
+                  </button>
+                </div>
+              </div>
+
+              {mailModal.sending && mailModal.currentEmail && (
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center gap-3">
+                  <Loader2 className="h-5 w-5 text-blue-600 animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-extrabold text-blue-900 uppercase">
+                      Sending ({mailModal.processed + 1} of {mailModal.total})
+                    </div>
+                    <div className="text-xs font-bold text-slate-800 truncate">
+                      {mailModal.currentName}{" "}
+                      <span className="font-mono text-[11px] text-blue-700">
+                        ({mailModal.currentEmail})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {mailModal.items
+                  .map((it, idx) => ({ it, idx }))
+                  .filter(({ it }) => {
+                    if (mailModal.filter === "success") return it.status === "success";
+                    if (mailModal.filter === "failed") return it.status === "failed";
+                    if (mailModal.filter === "remaining") return it.status === "queued" || it.status === "sending";
+                    return true;
+                  })
+                  .map(({ it, idx }) => (
+                    <div
+                      key={`${it.sessionId}-${idx}`}
+                      className={`px-3 py-2 flex items-center justify-between gap-3 text-xs ${
+                        it.status === "sending" ? "bg-blue-50/70" : "bg-white"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-slate-800 truncate">
+                          <span className="text-[10px] font-mono text-slate-400 mr-1.5">#{idx + 1}</span>
+                          {it.candidateName}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 truncate">
+                          {it.candidateEmail} • {it.interviewCode}
+                        </div>
+                        {it.error && <div className="text-[10px] text-red-600 mt-0.5">{it.error}</div>}
+                      </div>
+                      <div className="shrink-0 flex items-center gap-2">
+                        {it.totalScore !== undefined && it.totalScore !== null && it.maxScore && (
+                          <span className="font-mono text-[11px] font-bold text-slate-700">
+                            {it.totalScore}/{it.maxScore}
+                          </span>
+                        )}
+                        {it.status === "sending" && (
+                          <Badge className="bg-blue-100 text-blue-700 text-[10px] gap-1">
+                            <Loader2 className="h-3 w-3 animate-spin" /> Sending
+                          </Badge>
+                        )}
+                        {it.status === "success" && (
+                          <Badge className="bg-emerald-100 text-emerald-800 text-[10px] gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Sent
+                          </Badge>
+                        )}
+                        {it.status === "failed" && (
+                          <Badge className="bg-red-100 text-red-800 text-[10px] gap-1">
+                            <XCircle className="h-3 w-3" /> Failed
+                          </Badge>
+                        )}
+                        {it.status === "queued" && (
+                          <Badge className="bg-slate-100 text-slate-500 text-[10px] gap-1">
+                            <Clock className="h-3 w-3" /> Pending
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                {mailModal.sending ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    onClick={() => {
+                      mailAbortRef.current = true;
+                    }}
+                    className="text-xs font-bold rounded-xl"
+                  >
+                    Stop Sending
+                  </Button>
+                ) : (
+                  <>
+                    {mailModal.items.some((it) => it.status === "failed" || it.status === "queued") && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          const pendingTargets = mailModal.items
+                            .filter((it) => it.status === "failed" || it.status === "queued")
+                            .map((it) => ({
+                              sessionId: it.sessionId,
+                              candidateName: it.candidateName,
+                              candidateEmail: it.candidateEmail,
+                              interviewCode: it.interviewCode,
+                            }));
+                          runInterviewMailDispatch(
+                            pendingTargets,
+                            "Retrying Pending & Failed Scorecards",
+                            "Dispatching AI interview reports one-by-one"
+                          );
+                        }}
+                        className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl gap-1.5"
+                      >
+                        <Mail className="h-3.5 w-3.5" /> Send Pending / Retry (
+                        {mailModal.items.filter((it) => it.status === "failed" || it.status === "queued").length})
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setMailModal((prev) => ({ ...prev, open: false }))}
+                      className="text-xs font-bold rounded-xl"
+                    >
+                      Close
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

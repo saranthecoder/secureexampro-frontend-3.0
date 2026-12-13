@@ -36,6 +36,7 @@ import {
   FileCheck
 } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
+import { PaperCodeSetsBuilder, createDefaultProblem } from "@/components/PaperCodeSetsBuilder";
 
 interface CreateExamDialogProps {
   onExamCreated?: () => void;
@@ -124,48 +125,26 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
   const [questionSets, setQuestionSets] = useState<any[]>([
     {
       setName: "Set A",
-      title: "Set A: Implement Queue using Stacks",
+      title: "Set A: NotePad Code Paper",
       marks: 100,
       paperMaxMarks: 0,
       executionMaxMarks: 0,
-      problemStatement: "Set A: Implement a Queue using two Stacks. Process incoming operation queries efficiently.",
-      sampleInputOutput: "Input: Enqueue(10), Enqueue(20), Dequeue()\nOutput: Dequeued Element: 10",
-      instructions: "1. Write logic on paper.\n2. Execute code in IDE.",
-      testCases: [
-        { input: "5\n1 10\n1 20\n2", expectedOutput: "10", explanation: "Open Sample Test Case 1", isHidden: false, weightage: 50 },
-        { input: "3\n1 5\n2\n2", expectedOutput: "5\nEMPTY", explanation: "Hidden Evaluation Test Case", isHidden: true, weightage: 50 }
-      ],
       problems: [
-        {
-          title: "Problem 1",
-          problemStatement: "Set A: Implement a Queue using two Stacks. Process incoming operation queries efficiently.",
-          sampleInputOutput: "Input: Enqueue(10), Enqueue(20), Dequeue()\nOutput: Dequeued Element: 10",
-          instructions: "1. Write logic on paper.\n2. Execute code in IDE."
-        }
-      ]
+        createDefaultProblem(1, "Set A"),
+        createDefaultProblem(2, "Set A"),
+      ],
     },
     {
       setName: "Set B",
-      title: "Set B: Find Longest Palindromic Substring",
+      title: "Set B: NotePad Code Paper",
       marks: 100,
       paperMaxMarks: 0,
       executionMaxMarks: 0,
-      problemStatement: "Set B: Given a string s, return the longest palindromic substring in s.",
-      sampleInputOutput: "Input: 'babad'\nOutput: 'bab' or 'aba'",
-      instructions: "1. Write logic on paper.\n2. Execute code in IDE.",
-      testCases: [
-        { input: "babad", expectedOutput: "bab", explanation: "Open Sample Test Case 1", isHidden: false, weightage: 50 },
-        { input: "cbbd", expectedOutput: "bb", explanation: "Hidden Evaluation Test Case", isHidden: true, weightage: 50 }
-      ],
       problems: [
-        {
-          title: "Problem 1",
-          problemStatement: "Set B: Given a string s, return the longest palindromic substring in s.",
-          sampleInputOutput: "Input: 'babad'\nOutput: 'bab' or 'aba'",
-          instructions: "1. Write logic on paper.\n2. Execute code in IDE."
-        }
-      ]
-    }
+        createDefaultProblem(1, "Set B"),
+        createDefaultProblem(2, "Set B"),
+      ],
+    },
   ]);
 
   const resetForm = () => {
@@ -433,7 +412,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
         }
       ];
     } else if (assessmentType === "paper_code" || assessmentType === "coding_hybrid") {
-      fileName = "SecureExamPro_Paper_Code_Template.xlsx";
+      fileName = "SecureExamPro_NotePad_Code_Template.xlsx";
       sampleData = [
         {
           "Set Name": "Set A",
@@ -775,7 +754,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
       const formData = new FormData();
       formData.append("title", title);
       formData.append("examCode", code.toUpperCase());
-      formData.append("duration", (assessmentType === "paper_code" || assessmentType === "coding_hybrid") ? "0" : duration);
+      formData.append("duration", String(Number(duration) > 0 ? Number(duration) : 60));
       formData.append(
         "startTime",
         startTime ? new Date(startTime).toISOString() : "",
@@ -881,7 +860,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
           }`}
         >
           <Plus className="mr-1.5 h-4 w-4" />{" "}
-          {buttonLabel || (mode === "paper_code" ? "Create Paper Code" : "Create Exam")}
+          {buttonLabel || (mode === "paper_code" ? "Create NotePad Code" : "Create Exam")}
         </Button>
       </DialogTrigger>
 
@@ -903,7 +882,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
         <DialogHeader className="border-b border-slate-100 pb-4 mb-4 shrink-0">
           <DialogTitle className="text-xl font-bold text-slate-900">
             {mode === "paper_code"
-              ? "Create Paper Code Question Paper"
+              ? "Create NotePad Code Drive"
               : mode === "standard"
                 ? "Create Standard Online Assessment"
                 : "Create Placement Assessment"}
@@ -932,11 +911,11 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                 )}
                 <div>
                   <div className="text-xs font-black uppercase tracking-wider">
-                    {mode === "paper_code" ? "Paper Code (Panel Share)" : "Standard Online Assessment"}
+                    {mode === "paper_code" ? "NotePad Code (Panel Share)" : "Standard Online Assessment"}
                   </div>
                   <div className="text-[11px] text-slate-600">
                     {mode === "paper_code"
-                      ? "Share Set A/B/C/D question papers inside the secure panel (closes on timer/admin)."
+                      ? "Share Set A/B/C/D NotePad Code questions inside the secure panel (closes on timer/admin)."
                       : "MCQ, MSQ, FIB, Numerical & Descriptive Excel question bank."}
                   </div>
                 </div>
@@ -948,7 +927,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                     : "bg-white text-blue-800 border-blue-200"
                 }`}
               >
-                {mode === "paper_code" ? "Set-Based Paper Mode" : "Standard Exam Mode"}
+                {mode === "paper_code" ? "Set-Based NotePad Mode" : "Standard Exam Mode"}
               </span>
             </div>
           ) : (
@@ -956,7 +935,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">1. Assessment Format (2 Divisions)</h3>
                 <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border bg-blue-50 text-blue-800 border-blue-200">
-                  Selected: {assessmentType === "standard" ? "Standard Online" : "Paper Code (Panel Share)"}
+                  Selected: {assessmentType === "standard" ? "Standard Online" : "NotePad Code (Panel Share)"}
                 </span>
               </div>
 
@@ -987,10 +966,10 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-black text-purple-900">Paper Code (Panel Share)</span>
+                    <span className="text-xs font-black text-purple-900">NotePad Code (Panel Share)</span>
                     <FileSpreadsheet className="h-4 w-4 text-purple-600 shrink-0" />
                   </div>
-                  <div className="text-[10px] text-slate-500 leading-normal">Share Set A/B/C/D question papers in secure panel (closes on timer/admin).</div>
+                  <div className="text-[10px] text-slate-500 leading-normal">Share Set A/B/C/D NotePad Code questions in secure panel (closes on timer/admin).</div>
                 </button>
               </div>
 
@@ -1030,18 +1009,13 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
             <div className="grid grid-cols-3 gap-3 pt-1">
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold text-slate-700">Duration (min)</Label>
-                {assessmentType === "paper_code" || assessmentType === "coding_hybrid" ? (
-                  <div className="h-10 px-3 flex items-center bg-purple-50 border border-purple-200 text-purple-900 rounded-md text-xs font-bold font-mono">
-                    Untimed (Examiner Controlled)
-                  </div>
-                ) : (
-                  <Input
-                    type="number"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    className="bg-white border-slate-200 focus-visible:ring-blue-500 text-sm h-10"
-                  />
-                )}
+                <Input
+                  type="number"
+                  min={1}
+                  value={duration}
+                  onChange={(e) => setDuration(e.target.value)}
+                  className="bg-white border-slate-200 focus-visible:ring-blue-500 text-sm h-10"
+                />
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold text-slate-700">Start window</Label>
@@ -1647,98 +1621,15 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
             </div>
           )}
 
-          {/* Card 4: Question Sets Builder (Paper Code Hybrid Mode) */}
+          {/* Card 4: Set-Wise Coding Questions & Test Cases (Paper Code Mode) */}
           {(assessmentType === "paper_code" || assessmentType === "coding_hybrid") && (
-            <div className="p-4 bg-slate-50 border border-slate-200/60 rounded-xl space-y-4 text-left">
-              <div className="flex justify-between items-center">
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-widest text-purple-700 font-black">5. Question Paper Sets (Set A, B, C, D)</h3>
-                  <p className="text-[10px] text-slate-500 font-medium">Define set-wise problem statements and maximum score weightages.</p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    const nextLetter = String.fromCharCode(65 + questionSets.length);
-                    setQuestionSets([
-                      ...questionSets,
-                      {
-                        setName: `Set ${nextLetter}`,
-                        paperMaxMarks: 0,
-                        executionMaxMarks: 0,
-                        problemStatement: `Set ${nextLetter} Problem 1: Describe coding problem here.`,
-                        sampleInputOutput: "Input:\nOutput:",
-                        instructions: "1. Write solution on paper during the allotted panel window.",
-                        problems: [
-                          {
-                            title: "Problem 1",
-                            problemStatement: `Set ${nextLetter} Problem 1: Describe coding problem here.`,
-                            sampleInputOutput: "Input:\nOutput:",
-                            instructions: "1. Write solution on paper during the allotted panel window."
-                          }
-                        ]
-                      }
-                    ]);
-                  }}
-                  className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs h-8 px-3 rounded-lg"
-                >
-                  + Add Set
-                </Button>
-              </div>
-
-              <div className="space-y-4">
-                {questionSets.map((s, idx) => {
-                  const setProblems = s.problems && s.problems.length > 0 ? s.problems : [
-                    {
-                      title: "Problem 1",
-                      problemStatement: s.problemStatement || "",
-                      sampleInputOutput: s.sampleInputOutput || "",
-                      instructions: s.instructions || ""
-                    }
-                  ];
-
-                  return (
-                    <div key={idx} className="p-4 bg-white border border-purple-200 rounded-xl space-y-3 relative shadow-sm text-left">
-                      <div className="flex items-center justify-between border-b pb-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-purple-900 bg-purple-100 px-2.5 py-1 rounded-md">{s.setName}</span>
-                        </div>
-                        {questionSets.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setQuestionSets(questionSets.filter((_, i) => i !== idx))}
-                            className="text-red-500 hover:text-red-700 text-xs font-bold"
-                          >
-                            Remove Set
-                          </button>
-                        )}
-                      </div>
-
-                      {/* GOOGLE DRIVE QUESTION PAPER URL */}
-                      <div>
-                        <Label className="text-[10px] font-extrabold text-purple-900 block mb-1">
-                          📄 Google Drive Question Paper URL (PDF / Document Link for {s.setName})
-                        </Label>
-                        <Input
-                          type="url"
-                          placeholder="e.g. https://drive.google.com/file/d/1ABC.../view or https://docs.google.com/document/d/.../edit"
-                          value={s.driveUrl || ""}
-                          onChange={(e) => {
-                            const updated = [...questionSets];
-                            updated[idx].driveUrl = e.target.value;
-                            setQuestionSets(updated);
-                          }}
-                          className="h-9 text-xs bg-purple-50/50 border-purple-200 font-mono text-purple-950"
-                        />
-                        <p className="text-[10px] text-slate-500 mt-1">
-                          Paste Google Drive PDF or Document view link. The PDF preview will be embedded directly in the student's secure exam panel.
-                        </p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            <PaperCodeSetsBuilder
+              questionSets={questionSets}
+              onChange={setQuestionSets}
+              accentColor="purple"
+              heading="5. NotePad Code Sets & Compiler Test Cases (Set A, B, C, D)"
+              subheading="Students write solutions one question at a time in the split-screen panel notepad (no live compiler). Admin evaluates with the Java compiler & test cases later."
+            />
           )}
 
           {/* INTERACTIVE PRE-CREATION QUESTION PREVIEW SECTION */}

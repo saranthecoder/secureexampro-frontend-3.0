@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -50,18 +50,61 @@ import Swal from "sweetalert2";
 const StudentDashboard = () => {
   const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const isQaAdmin = user?.role === "admin" || user?.role === "examiner";
   const adminReturnPath = user?.role === "examiner" ? "/examiner" : "/coreadmin";
 
+  const studentTabStorageKey = `sep_student_tab_${user?.email || "anon"}`;
   const initialTabParam = searchParams.get("tab");
-  const [activeTab, setActiveTab] = useState<"reports" | "practice" | "interviews" | "join" | "profile">(
-    initialTabParam === "join" || initialTabParam === "interviews" || initialTabParam === "practice"
-      ? initialTabParam
-      : isQaAdmin
-        ? "join"
-        : "reports"
+  const [activeTab, setActiveTabState] = useState<"reports" | "practice" | "interviews" | "join" | "profile">(() => {
+    const savedTab =
+      typeof window !== "undefined" ? sessionStorage.getItem(studentTabStorageKey) : null;
+    const candidate = initialTabParam || savedTab;
+    if (
+      candidate === "reports" ||
+      candidate === "practice" ||
+      candidate === "interviews" ||
+      candidate === "join" ||
+      candidate === "profile"
+    ) {
+      return candidate;
+    }
+    return isQaAdmin ? "join" : "reports";
+  });
+
+  const setActiveTab = useCallback(
+    (nextTab: "reports" | "practice" | "interviews" | "join" | "profile") => {
+      setActiveTabState(nextTab);
+      try {
+        sessionStorage.setItem(studentTabStorageKey, nextTab);
+      } catch {}
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          updated.set("tab", nextTab);
+          return updated;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams, studentTabStorageKey]
   );
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(studentTabStorageKey, activeTab);
+    } catch {}
+    if (searchParams.get("tab") !== activeTab) {
+      setSearchParams(
+        (prev) => {
+          const updated = new URLSearchParams(prev);
+          updated.set("tab", activeTab);
+          return updated;
+        },
+        { replace: true }
+      );
+    }
+  }, [activeTab, searchParams, setSearchParams, studentTabStorageKey]);
   const [examCode, setExamCode] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -214,7 +257,7 @@ const StudentDashboard = () => {
     }
 
     const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
-    if (user?.loginTimestamp) {
+    if (!isQaAdmin && user?.loginTimestamp) {
       const elapsed = Date.now() - user.loginTimestamp;
       if (elapsed >= TWELVE_HOURS_MS) {
         logout();
@@ -481,7 +524,13 @@ const StudentDashboard = () => {
     <Cell ss:StyleID="BoldDataStyle"><Data ss:Type="String">Exam Code:</Data></Cell>
     <Cell ss:StyleID="DataStyle"><Data ss:Type="String">${escapeXml(report.examCode)}</Data></Cell>
     <Cell ss:StyleID="BoldDataStyle"><Data ss:Type="String">Assessment Type:</Data></Cell>
-    <Cell ss:StyleID="DataStyle"><Data ss:Type="String">${report.assessmentType === "coding_hybrid" ? "Coding Hybrid Set-Wise" : "Standard Online"}</Data></Cell>
+    <Cell ss:StyleID="DataStyle"><Data ss:Type="String">${
+      report.assessmentType === "coding_hybrid"
+        ? "Coding Hybrid Set-Wise"
+        : report.assessmentType === "online_coding"
+          ? "Online Coding (Java)"
+          : "Standard Online"
+    }</Data></Cell>
    </Row>
    <Row>
     <Cell ss:StyleID="BoldDataStyle"><Data ss:Type="String">Total Score:</Data></Cell>
@@ -915,7 +964,7 @@ const StudentDashboard = () => {
                                 </Badge>
                               ) : isPaperCodeReport(r) ? (
                                 <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[10px] font-extrabold uppercase py-0.5 px-2">
-                                  Paper Code
+                                  NotePad Code
                                 </Badge>
                               ) : (
                                 <Badge className="bg-blue-50 text-blue-700 border-blue-100 text-[10px] font-bold uppercase py-0.5 px-2">
@@ -1600,7 +1649,11 @@ const StudentDashboard = () => {
                   <div className="p-3 bg-purple-50/50 border border-purple-100 rounded-xl">
                     <span className="text-[10px] uppercase font-bold text-slate-400">Assessment Type</span>
                     <div className="text-xs font-extrabold text-purple-700 mt-1 uppercase">
-                      {isPaperCodeReport(selectedReport) ? "Paper Code (Panel Share)" : "Standard Online"}
+                      {isPaperCodeReport(selectedReport)
+                        ? "NotePad Code (Panel Share)"
+                        : selectedReport.assessmentType === "online_coding"
+                          ? "Online Coding (Java)"
+                          : "Standard Online"}
                     </div>
                   </div>
 
@@ -1653,9 +1706,9 @@ const StudentDashboard = () => {
                       Assigned Question Set: {selectedReport.assignedSet || "N/A"}
                     </span>
                     <span className="text-xs font-semibold text-slate-300">
-                      {selectedReport.manuallyCorrected || Number(selectedReport.totalMarks) > 0
-                        ? `Manually Corrected: ${selectedReport.score} / ${selectedReport.totalMarks} Marks`
-                        : "Panel-Only Question Paper • Pending Manual Correction"}
+                      {selectedReport.isCompilerEvaluated || selectedReport.manuallyCorrected
+                        ? `Evaluated Score: ${selectedReport.score} / ${selectedReport.totalMarks} Marks`
+                        : "Submitted • Pending Admin Compiler Evaluation"}
                     </span>
                   </div>
                 )}
@@ -1701,17 +1754,28 @@ const StudentDashboard = () => {
                                  qType === "CODING" ? "CODING (Hands-on Code)" :
                                  "MCQ (Single Choice)"}
                               </Badge>
+                              {q.verdict && (
+                                <Badge className={`text-[10px] py-0 px-1.5 font-mono font-bold ${
+                                  q.verdict === "AC"
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                    : q.verdict === "CE" || q.verdict === "RE" || q.verdict === "TLE"
+                                      ? "bg-red-100 text-red-800 border-red-200"
+                                      : "bg-amber-100 text-amber-800 border-amber-200"
+                                }`}>
+                                  {q.verdict}
+                                </Badge>
+                              )}
                               {q.isCorrect ? (
                                 <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px] font-extrabold gap-1">
-                                  <Check className="h-3 w-3" /> Correct (+{q.marks} Marks)
+                                  <Check className="h-3 w-3" /> Correct (+{q.awardedMarks ?? q.marks} Marks)
                                 </Badge>
                               ) : q.isPartial ? (
                                 <Badge className="bg-amber-100 text-amber-800 border-amber-200 text-[10px] font-extrabold">
-                                  Partial Credit
+                                  Partial Credit ({q.awardedMarks ?? 0}/{q.marks} Marks)
                                 </Badge>
                               ) : (
                                 <Badge className="bg-red-100 text-red-800 border-red-200 text-[10px] font-bold gap-1">
-                                  <X className="h-3 w-3" /> Incorrect ({q.negativeMarks ? `-${q.negativeMarks}` : "0"} Marks)
+                                  <X className="h-3 w-3" /> {q.verdict ? `${q.verdict} (${q.awardedMarks ?? 0}/${q.marks} Marks)` : `Incorrect (${q.negativeMarks ? `-${q.negativeMarks}` : "0"} Marks)`}
                                 </Badge>
                               )}
                             </div>
