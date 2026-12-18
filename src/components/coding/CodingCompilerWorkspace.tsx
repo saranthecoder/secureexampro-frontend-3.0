@@ -329,7 +329,6 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
         icon: "error",
         confirmButtonColor: "#dc2626",
       });
-      onAttemptFinished?.();
     },
   });
 
@@ -541,6 +540,32 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
               Proceed Under Standard Browser Proctoring
             </Button>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  if (security.isLocked) {
+    return (
+      <div className="h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl border-2 border-red-500/60 bg-slate-900 p-7 text-center space-y-5 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-red-500/15 border border-red-500/40 flex items-center justify-center mx-auto">
+            <AlertTriangle className="h-8 w-8 text-red-400" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-2xl font-black tracking-tight text-white">Exam Terminated</h2>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {security.lockReason ||
+                "Your coding examination was terminated due to exiting fullscreen or switching tabs."}
+            </p>
+          </div>
+          <Button
+            type="button"
+            onClick={() => onAttemptFinished?.()}
+            className="w-full bg-red-600 hover:bg-red-500 text-white font-bold text-sm h-11"
+          >
+            Return to Dashboard
+          </Button>
         </div>
       </div>
     );

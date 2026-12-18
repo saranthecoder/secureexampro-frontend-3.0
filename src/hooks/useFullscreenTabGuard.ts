@@ -309,6 +309,12 @@ export function useFullscreenTabGuard({
   useEffect(() => {
     if (!enabled) return;
 
+    const initialFs = Boolean(document.fullscreenElement);
+    setIsFullscreen(initialFs);
+    if (initialFs) {
+      hadFullscreenRef.current = true;
+    }
+
     const handleFullscreenChange = () => {
       const fs = Boolean(document.fullscreenElement);
       setIsFullscreen(fs);
@@ -317,10 +323,10 @@ export function useFullscreenTabGuard({
         checkReturnSatisfied();
         return;
       }
-      if (requireFullscreen && hadFullscreenRef.current) {
+      if (requireFullscreen) {
         triggerAwayStrike(
           "FULLSCREEN_EXIT",
-          "You exited Fullscreen Mode during the exam. Re-enter Fullscreen immediately.",
+          "You exited Fullscreen Mode during the exam. Re-enter Fullscreen within 5 seconds or you will be terminated.",
           "Fullscreen Exited — Return Within 5 Seconds"
         );
       }

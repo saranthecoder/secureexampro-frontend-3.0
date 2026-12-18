@@ -43,11 +43,8 @@ export const useCodingExamSecurity = ({
 }: UseCodingExamSecurityOptions) => {
   const kioskInfo = useMemo(() => detectKioskEnvironment(), []);
 
-  const fullscreenEnabled = settings?.enableFullscreen !== false;
-  const requireFullscreenBeforeStart =
-    fullscreenEnabled &&
-    settings?.requireFullscreenBeforeStart !== false &&
-    !kioskInfo.isKioskBrowser;
+  const fullscreenEnabled = !kioskInfo.isKioskBrowser;
+  const requireFullscreenBeforeStart = !kioskInfo.isKioskBrowser;
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => typeof document !== "undefined" && Boolean(document.fullscreenElement)
@@ -191,8 +188,8 @@ export const useCodingExamSecurity = ({
   );
 
   const guard = useFullscreenTabGuard({
-    enabled: !paused && hasEnteredExam && !isLocked && (fullscreenEnabled || settings?.enableTabSwitchDetection !== false),
-    requireFullscreen: fullscreenEnabled && !kioskInfo.isKioskBrowser,
+    enabled: !paused && hasEnteredExam && !isLocked,
+    requireFullscreen: !kioskInfo.isKioskBrowser,
     maxStrikes: maxAllowedAwayStrikes,
     graceSeconds: 5,
     onStrike: async (type, _counts, reason, isFinal) => {

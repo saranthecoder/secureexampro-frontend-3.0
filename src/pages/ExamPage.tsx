@@ -160,7 +160,7 @@ const ExamPage = () => {
   // =======================
   // 🔐 SECURITY HOOK (Max 3 fullscreen exits / tab switches + 5s return window)
   // =======================
-  const fullscreenRequired = !!(exam?.trackFullScreenExit !== false && (exam?.aiProctorActive ? exam.trackFullScreenExit : true));
+  const fullscreenRequired = true;
   const {
     tabSwitchCount,
     fullScreenExitCount,
@@ -856,8 +856,8 @@ const ExamPage = () => {
     try {
       setSubmitting(true);
 
-      // Stagger queue to prevent 500 simultaneous exam submissions
-      const staggerDelay = getSubmitStaggerDelay(parsedUser.email || "");
+      // Stagger queue to prevent 500 simultaneous exam submissions (skip on termination)
+      const staggerDelay = resolvedTerminated ? 0 : getSubmitStaggerDelay(parsedUser.email || "");
       if (staggerDelay > 0) {
         for (let s = staggerDelay; s > 0; s--) {
           setSubmitLoaderMessage(`Processing submission (${s}s remaining)...`);
@@ -1352,6 +1352,8 @@ const ExamPage = () => {
       return;
     }
 
+    // Request fullscreen synchronously within the Start click gesture before awaiting API calls
+    enterFullscreen();
     setLoading(true);
     try {
       const parsedStartUser = JSON.parse(localStorage.getItem("user") || "{}");
