@@ -19,6 +19,7 @@ import {
   Loader2,
   Lock,
   Unlock,
+  Monitor,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -28,7 +29,10 @@ import CodingProblemStatementView from "./CodingProblemStatementView";
 import { codingApi } from "@/services/codingApi";
 import { useServerExamTimer } from "@/hooks/useServerExamTimer";
 import { useCodingExamSecurity } from "@/hooks/useCodingExamSecurity";
+import { useEntireScreenShare } from "@/hooks/useEntireScreenShare";
+import { useStudentProctorBroadcaster } from "@/hooks/useStudentProctorBroadcaster";
 import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
+import { ExtensionAndAppBlockerModal } from "@/components/security/ExtensionAndAppBlockerModal";
 import {
   CodingExamWorkspacePayload,
   CodingExecutionResult,
@@ -75,6 +79,8 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [isFinalizingExam, setIsFinalizingExam] = useState(false);
   const finishingRef = useRef(false);
+
+  const screenShare = useEntireScreenShare(!isFinalizingExam);
 
   // Hydrate code per question from server savedDrafts + localStorage fallback
   const [codeByQuestion, setCodeByQuestion] = useState<Record<string, string>>(() => {
@@ -310,7 +316,7 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
   const security = useCodingExamSecurity({
     attemptId,
     settings,
-    paused: false,
+    paused: screenShare.isRequesting || !screenShare.isScreenShared,
     onAutoSubmitted: async (reason) => {
       await Swal.fire({
         title: "Examination Auto-Submitted",
@@ -330,6 +336,27 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
         confirmButtonColor: "#dc2626",
       });
     },
+  });
+
+  useEffect(() => {
+    if (security.isLocked) {
+      screenShare.stopScreenShare();
+    }
+  }, [security.isLocked, screenShare.stopScreenShare]);
+
+  useStudentProctorBroadcaster({
+    enabled:
+      security.hasEnteredExam &&
+      !security.isLocked &&
+      !isFinalizingExam &&
+      screenShare.isScreenShared,
+    examType: "coding",
+    examCode: exam.examCode,
+    studentEmail: candidate?.email || storedUser?.email || "",
+    studentName: candidateName,
+    screenStream: screenShare.screenStream,
+    acquireFallbackCamera: true,
+    environmentAlerts: security.extensionThreats,
   });
 
   // Debounced autosave (1.5s)
@@ -571,6 +598,16 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
     );
   }
 
+  if (security.isExtensionBlocked && !security.isLocked && !isFinalizingExam) {
+    return (
+      <ExtensionAndAppBlockerModal
+        open={true}
+        threats={security.extensionThreats}
+        onRescan={security.rescanEnvironment}
+      />
+    );
+  }
+
   if (!security.hasEnteredExam) {
     return (
       <div className="h-screen bg-slate-950 text-white flex items-center justify-center p-6">
@@ -579,23 +616,87 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
             <Shield className="h-7 w-7 text-emerald-400" />
           </div>
           <div className="space-y-2">
-            <h2 className="text-xl font-black tracking-tight">Fullscreen Mode Required</h2>
+            <h2 className="text-xl font-black tracking-tight">Screen Share &amp; Fullscreen Required</h2>
             <p className="text-xs text-slate-300 leading-relaxed">
-              <strong>{exam.title}</strong> ({exam.examCode}) enforces fullscreen monitoring, focus tracking, and configured editor restrictions. Exiting fullscreen or switching tabs will be recorded for administrator review.
+              <strong>{exam.title}</strong> ({exam.examCode}) requires sharing your <strong>Entire Screen</strong> first, followed by Fullscreen Mode. Exiting fullscreen 3 times or staying away for 5 seconds terminates the exam directly.
             </p>
           </div>
-          <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-left text-[11px] text-slate-400 space-y-1">
+          <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 text-left text-[11px] text-slate-400 space-y-1.5">
             <div>• Environment: <strong className="text-slate-200">{security.kioskInfo.kioskType}</strong></div>
-            <div>• Allowed Fullscreen Exits: <strong className="text-slate-200">{settings?.maxFullscreenExits ?? 3}</strong></div>
-            <div>• Tab / Focus Limit: <strong className="text-slate-200">{settings?.maxTabSwitches ?? 3}</strong></div>
-            <div>• Java Editor Typing, Formatting, Navigation &amp; Undo/Redo remain active.</div>
+            <div>• Allowed Fullscreen Exits / Tab Switches: <strong className="text-slate-200">3 (5s return timer)</strong></div>
+            <div>
+              • Entire Screen Share:{" "}
+              <strong className={screenShare.isScreenShared ? "text-emerald-400" : "text-amber-300"}>
+                {screenShare.isScreenShared ? "Active (Entire Screen Shared)" : "Required to Unlock Step 2"}
+              </strong>
+            </div>
+          </div>
+
+          {screenShare.screenError && (
+            <div className="rounded-lg bg-red-950/60 border border-red-500/40 p-2.5 text-[11px] text-red-200">
+              {screenShare.screenError}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <Button
+              type="button"
+              disabled={screenShare.isRequesting}
+              onClick={screenShare.requestScreenShare}
+              className={`w-full font-bold text-sm h-11 gap-2 ${
+                screenShare.isScreenShared
+                  ? "bg-emerald-950/60 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-900/60"
+                  : "bg-amber-600 hover:bg-amber-500 text-white"
+              }`}
+            >
+              <Monitor className="h-4 w-4" />
+              {screenShare.isScreenShared
+                ? "Step 1 Complete: Entire Screen Shared ✓"
+                : screenShare.isRequesting
+                  ? "Awaiting Entire Screen Selection..."
+                  : "Step 1: Share Entire Screen"}
+            </Button>
+
+            <Button
+              type="button"
+              disabled={!screenShare.isScreenShared}
+              onClick={security.requestFullscreenStart}
+              className={`w-full font-bold text-sm h-11 ${
+                screenShare.isScreenShared
+                  ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                  : "bg-slate-800 text-slate-400 cursor-not-allowed"
+              }`}
+            >
+              Step 2: Enter Fullscreen &amp; Start Coding
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!screenShare.isScreenShared) {
+    return (
+      <div className="h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl border-2 border-amber-500/60 bg-slate-900 p-7 text-center space-y-5 shadow-2xl">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center mx-auto">
+            <Monitor className="h-7 w-7 text-amber-400" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-black tracking-tight">Entire Screen Share Required</h2>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {screenShare.screenError ||
+                "Your entire screen sharing stream is inactive. You must share your Entire Screen (not a single tab or window) to continue coding."}
+            </p>
           </div>
           <Button
             type="button"
-            onClick={security.requestFullscreenStart}
-            className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm h-11"
+            disabled={screenShare.isRequesting}
+            onClick={screenShare.requestScreenShare}
+            className="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm h-11 gap-2"
           >
-            Enter Fullscreen &amp; Start Coding
+            <Monitor className="h-4 w-4" />
+            {screenShare.isRequesting ? "Waiting for Screen Selection..." : "Share Entire Screen to Continue"}
           </Button>
         </div>
       </div>

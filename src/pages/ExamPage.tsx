@@ -2,7 +2,11 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Swal from "sweetalert2";
 import { useParams, useNavigate } from "react-router-dom";
 import { useExamSecurity } from "@/hooks/useExamSecurity";
+import { requestEntireScreenStream } from "@/hooks/useEntireScreenShare";
+import { useStudentProctorBroadcaster } from "@/hooks/useStudentProctorBroadcaster";
+import { useExtensionAndAppGuard } from "@/hooks/useExtensionAndAppGuard";
 import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
+import { ExtensionAndAppBlockerModal } from "@/components/security/ExtensionAndAppBlockerModal";
 import { useExamTimer } from "@/hooks/useExamTimer";
 import { Button } from "@/components/ui/button";
 import Loader from "@/components/Loader";
@@ -97,6 +101,7 @@ const ExamPage = () => {
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [screenShared, setScreenShared] = useState(false);
   const [screenStatus, setScreenStatus] = useState<'idle' | 'scanning' | 'success' | 'failed'>('idle');
+  const [isRequestingScreenShare, setIsRequestingScreenShare] = useState(false);
 
   // Online / Offline states
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -161,6 +166,7 @@ const ExamPage = () => {
   // 🔐 SECURITY HOOK (Max 3 fullscreen exits / tab switches + 5s return window)
   // =======================
   const fullscreenRequired = true;
+  const screenShareRequired = true;
   const {
     tabSwitchCount,
     fullScreenExitCount,
@@ -178,7 +184,7 @@ const ExamPage = () => {
     isFullscreen,
   } = useExamSecurity({
     enabled: started && !submitted && !isTerminatedByAdmin && !securityTerminationReason,
-    paused: false,
+    paused: isRequestingScreenShare || (screenShareRequired && !screenStream),
     requireFullscreen: fullscreenRequired,
     maxWarnings: Math.min(3, Math.max(1, Number(exam?.maxTabSwitches || 3))),
     onDisqualify: (count, reason) => {
@@ -386,39 +392,32 @@ const ExamPage = () => {
     }
   }, [code, fetchExam]);
 
-  // Screen sharing request handler
+  // Entire Screen sharing request handler (mandatory monitor surface check)
   const handleShareScreen = async () => {
-    try {
-      setScreenStatus('scanning');
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { max: 1280 },
-          height: { max: 720 },
-          frameRate: { max: 5 }
-        },
-        audio: false
-      });
-      
-      displayStream.getVideoTracks()[0].onended = () => {
-        setScreenStream(null);
-        setScreenShared(false);
-        setScreenStatus('failed');
-      };
+    setScreenStatus('scanning');
+    setIsRequestingScreenShare(true);
+    const { stream: displayStream, error } = await requestEntireScreenStream(() => {
+      setScreenStream(null);
+      setScreenShared(false);
+      setScreenStatus('failed');
+    });
+    setIsRequestingScreenShare(false);
 
-      setScreenStream(displayStream);
-      setScreenShared(true);
-      setScreenStatus('success');
-    } catch (err) {
-      console.error("Screen share access denied:", err);
+    if (error || !displayStream) {
       setScreenShared(false);
       setScreenStatus('failed');
       Swal.fire({
-        title: "Screen Share Required",
-        text: "You must share your entire screen to write this exam.",
+        title: "Entire Screen Share Required",
+        text: error || "You must share your entire screen (not a tab or window) to proceed.",
         icon: "warning",
         confirmButtonColor: "#3b82f6"
       });
+      return;
     }
+
+    setScreenStream(displayStream);
+    setScreenShared(true);
+    setScreenStatus('success');
   };
 
   // Face recognition lobby states
@@ -558,12 +557,12 @@ const ExamPage = () => {
   }, [screenStream]);
 
   useEffect(() => {
-    if (submitted && screenStream) {
+    if ((submitted || isTerminatedByAdmin || Boolean(securityTerminationReason)) && screenStream) {
       screenStream.getTracks().forEach(track => track.stop());
       setScreenStream(null);
       setScreenShared(false);
     }
-  }, [submitted, screenStream]);
+  }, [submitted, isTerminatedByAdmin, securityTerminationReason, screenStream]);
 
   // ==========================================
   // 🔊 Web Audio API Microphone Noise Analyser
@@ -634,7 +633,6 @@ const ExamPage = () => {
   // ==========================================
   // 💻 Screen Share Disconnection Warnings
   // ==========================================
-  const screenShareRequired = !!(exam?.screenShareMonitor || (exam?.aiProctorActive && exam?.screenShareMonitor));
   const cameraRequired = !!(exam?.cameraMonitor || (exam?.aiProctorActive && exam?.cameraMonitor));
   const prevScreenStream = useRef<any>(null);
 
@@ -1184,6 +1182,42 @@ const ExamPage = () => {
 
   const isNotepadCodingMode = isPaperCodeAssessment && !isLegacyDriveOnlyPaper;
 
+  const proctorCandidateMeta = useMemo(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem("user") || "{}");
+      return {
+        email: String(parsed?.email || "").trim().toLowerCase(),
+        name: String(parsed?.name || "").trim(),
+      };
+    } catch {
+      return { email: "", name: "" };
+    }
+  }, []);
+
+  const envGuard = useExtensionAndAppGuard({
+    enabled: !submitted && !isTerminatedByAdmin && !securityTerminationReason,
+    blockOnExtension: true,
+    blockOnSidePanel: true,
+    blockOnAutomation: true,
+  });
+
+  useStudentProctorBroadcaster({
+    enabled:
+      started &&
+      !submitted &&
+      !isTerminatedByAdmin &&
+      !securityTerminationReason &&
+      Boolean(screenStream),
+    examType: isPaperCodeAssessment ? "notepad" : "cbt",
+    examCode: exam?.examCode || code || "",
+    studentEmail: proctorCandidateMeta.email,
+    studentName: proctorCandidateMeta.name,
+    screenStream,
+    cameraStream: stream,
+    acquireFallbackCamera: true,
+    environmentAlerts: envGuard.threats,
+  });
+
   const updatePaperNotepadAnswer = useCallback(
     (problemIdx: number, nextCode: string) => {
       setPaperCodeAnswers((prev) => {
@@ -1329,11 +1363,11 @@ const ExamPage = () => {
       return;
     }
 
-    // 🖥️ Screen share enforcement
-    if (exam?.aiProctorActive && exam?.screenShareMonitor && !screenShared) {
+    // 🖥️ Mandatory Entire Screen share enforcement for CBT & NotePad Code
+    if (screenShareRequired && !screenShared) {
       Swal.fire({
-        title: "Screen Share Required",
-        text: "You must share your entire screen before starting the exam.",
+        title: "Entire Screen Share Required",
+        text: "You must share your entire screen before moving to the next step.",
         icon: "warning",
         confirmButtonColor: "#3b82f6"
       });
@@ -1674,6 +1708,16 @@ const ExamPage = () => {
     );
   }
 
+  if (envGuard.isBlocked && !submitted && !isTerminatedByAdmin && !securityTerminationReason) {
+    return (
+      <ExtensionAndAppBlockerModal
+        open={true}
+        threats={envGuard.threats}
+        onRescan={envGuard.rescanEnvironment}
+      />
+    );
+  }
+
   // =======================
   // PRE START SCREEN
   // =======================
@@ -1803,10 +1847,10 @@ const ExamPage = () => {
         };
       }
 
-      // 4. Screen share missing
+      // 4. Mandatory Entire Screen share gate before moving to exam
       if (screenShareRequired && !screenShared) {
         return {
-          text: "Step 2: Share Entire Screen",
+          text: "Share Entire Screen to Proceed",
           disabled: false,
           className: "bg-amber-600 hover:bg-amber-700 text-white cursor-pointer shadow-lg animate-pulse",
           onClick: handleShareScreen

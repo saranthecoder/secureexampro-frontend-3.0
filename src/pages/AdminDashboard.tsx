@@ -13,6 +13,9 @@ import InterviewAnalyticsDashboard from "@/components/interview/InterviewAnalyti
 import StudentExamSimulatorTab from "@/components/StudentExamSimulatorTab";
 import { PaperCodeSetsBuilder, PaperCodeSet } from "@/components/PaperCodeSetsBuilder";
 import { codingApi, getCodingToken } from "@/services/codingApi";
+import { useAdminProctorMonitor } from "@/hooks/useAdminProctorMonitor";
+import { LiveProctorGridPanel } from "@/components/proctor/LiveProctorGridPanel";
+import { LiveProctorViewerModal } from "@/components/proctor/LiveProctorViewerModal";
 import { interviewApi } from "@/services/interviewApi";
 import Loader from "@/components/Loader";
 import { TableSkeleton, AnalysisSkeleton } from "@/components/ui/SkeletonPresets";
@@ -534,6 +537,19 @@ const AdminDashboard = () => {
   const [scorecardStatusFilter, setScorecardStatusFilter] = useState("all");
   const [analysisSubTab, setAnalysisSubTab] = useState<"scorecard" | "matrix">("scorecard");
   const activeReviewExam = viewingExamAnalysis || monitorExam;
+
+  const isAssessmentOrNotepadLiveOpen =
+    (activeTab === "monitoring" && assessmentOpsSubTab === "monitor") ||
+    (activeTab === "notepad_monitoring" && notepadOpsSubTab === "monitor");
+  const activeProctorDrive =
+    monitorExam &&
+    ((activeTab === "notepad_monitoring") === isPaperCodeType(monitorExam.assessmentType))
+      ? monitorExam
+      : null;
+  const assessmentProctorMonitor = useAdminProctorMonitor(
+    activeProctorDrive?.examCode || "",
+    isAssessmentOrNotepadLiveOpen && Boolean(activeProctorDrive?.examCode)
+  );
 
   type MailDispatchItemStatus = "queued" | "sending" | "sent" | "failed" | "skipped";
   interface MailDispatchItem {
@@ -5618,7 +5634,17 @@ const AdminDashboard = () => {
                     </div>
                   </div>
 
-                  <div className="pt-2">
+                  <div className="pt-2 space-y-5">
+                    <LiveProctorGridPanel
+                      snapshots={assessmentProctorMonitor.snapshotsList}
+                      wsConnected={assessmentProctorMonitor.wsConnected}
+                      onInspectLive={assessmentProctorMonitor.openLiveFeed}
+                      title={
+                        isNotepadMonitor
+                          ? "Live NotePad Code Screen & Camera Snapshots"
+                          : "Live Assessment Screen & Camera Snapshots"
+                      }
+                    />
                     {loadingResults ? (
                       <TableSkeleton rows={5} cols={6} />
                     ) : results.length === 0 ? (
@@ -5714,8 +5740,24 @@ const AdminDashboard = () => {
 
                                   {/* ACTION COLUMN */}
                                   <td className="px-4 py-3.5 text-right">
-                                    <div className="flex justify-end gap-1.5">
-                                      {isNotepadMonitor && r.isActive && (
+                                      <div className="flex justify-end gap-1.5">
+                                        {r.isActive && (
+                                          <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 px-2 text-[10px] gap-1 font-bold text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 rounded-lg flex items-center shadow-sm"
+                                            onClick={() =>
+                                              assessmentProctorMonitor.openLiveFeed({
+                                                examCode: activeMonitorExam.examCode,
+                                                studentEmail: r.studentEmail,
+                                                studentName: r.studentName,
+                                              })
+                                            }
+                                          >
+                                            <Eye className="h-3 w-3" /> Live Feed
+                                          </Button>
+                                        )}
+                                        {isNotepadMonitor && r.isActive && (
                                         <Button
                                           size="sm"
                                           disabled={actionLoadingMap[`completeExam_${r.studentEmail}`]}
@@ -5757,6 +5799,23 @@ const AdminDashboard = () => {
                   </div>
                 </div>
               )}
+
+              <LiveProctorViewerModal
+                target={assessmentProctorMonitor.liveTarget}
+                status={assessmentProctorMonitor.liveStatus}
+                error={assessmentProctorMonitor.liveError}
+                screenStream={assessmentProctorMonitor.liveScreenStream}
+                cameraStream={assessmentProctorMonitor.liveCameraStream}
+                fallbackSnapshot={
+                  assessmentProctorMonitor.liveTarget
+                    ? assessmentProctorMonitor.getSnapshot(
+                        assessmentProctorMonitor.liveTarget.examCode,
+                        assessmentProctorMonitor.liveTarget.studentEmail
+                      )
+                    : null
+                }
+                onClose={assessmentProctorMonitor.closeLiveFeed}
+              />
             </div>
             );
           })() : activeTab === "coding_bank" ? (

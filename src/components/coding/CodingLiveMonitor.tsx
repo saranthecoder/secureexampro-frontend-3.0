@@ -17,12 +17,16 @@ import {
   Code2,
   X,
   RotateCcw,
+  Eye,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
 import { codingApi } from "@/services/codingApi";
+import { useAdminProctorMonitor } from "@/hooks/useAdminProctorMonitor";
+import { LiveProctorGridPanel } from "@/components/proctor/LiveProctorGridPanel";
+import { LiveProctorViewerModal } from "@/components/proctor/LiveProctorViewerModal";
 import { CodingExamSummary, CodingLiveMonitorCandidate, CodingLiveMonitorPayload } from "@/types/coding";
 import Swal from "sweetalert2";
 
@@ -52,6 +56,11 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
   const [inspectingCandidate, setInspectingCandidate] = useState<CodingLiveMonitorCandidate | null>(null);
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
   const [bulkUpdating, setBulkUpdating] = useState(false);
+
+  const proctorMonitor = useAdminProctorMonitor(
+    snapshot?.exam?.examCode || "",
+    Boolean(snapshot?.exam?.examCode)
+  );
 
   useEffect(() => {
     if (!selectedExamId && exams.length > 0) {
@@ -390,6 +399,13 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                 </div>
               )}
 
+              <LiveProctorGridPanel
+                snapshots={proctorMonitor.snapshotsList}
+                wsConnected={proctorMonitor.wsConnected}
+                onInspectLive={proctorMonitor.openLiveFeed}
+                title="Live Coding LeetCode Screen & Camera Snapshots"
+              />
+
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase text-slate-500">
@@ -548,6 +564,22 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                                   type="button"
                                   size="sm"
                                   variant="outline"
+                                  onClick={() =>
+                                    proctorMonitor.openLiveFeed({
+                                      examCode: snapshot?.exam?.examCode || "",
+                                      studentEmail: c.candidateEmail,
+                                      studentName: c.candidateName,
+                                    })
+                                  }
+                                  className="h-7 text-[10px] text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 font-bold gap-1"
+                                  title="Open on-demand P2P live screen and camera stream"
+                                >
+                                  <Eye className="h-3 w-3" /> Live Feed
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
                                   onClick={() => setInspectingCandidate(c)}
                                   className="h-7 text-[10px] text-slate-700 border-slate-300 gap-1"
                                   title="Inspect student's live draft code before activating submit"
@@ -695,6 +727,22 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
           </div>
         </div>
       )}
+      <LiveProctorViewerModal
+        target={proctorMonitor.liveTarget}
+        status={proctorMonitor.liveStatus}
+        error={proctorMonitor.liveError}
+        screenStream={proctorMonitor.liveScreenStream}
+        cameraStream={proctorMonitor.liveCameraStream}
+        fallbackSnapshot={
+          proctorMonitor.liveTarget
+            ? proctorMonitor.getSnapshot(
+                proctorMonitor.liveTarget.examCode,
+                proctorMonitor.liveTarget.studentEmail
+              )
+            : null
+        }
+        onClose={proctorMonitor.closeLiveFeed}
+      />
     </div>
   );
 };

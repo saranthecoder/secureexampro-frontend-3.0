@@ -36,6 +36,7 @@ export const ProctorReturnBlockerModal: React.FC<ProctorReturnBlockerModalProps>
 
   return (
     <div
+      data-sep-internal="true"
       className="fixed inset-0 z-[10000] bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-4"
       role="alertdialog"
       aria-modal="true"

@@ -118,12 +118,18 @@ export const useExamSecurity = ({
         /^F([1-9]|1\d|2[0-4])$/i.test(key) ||
         /^F([1-9]|1\d|2[0-4])$/i.test(code);
 
-      // 4. Copy / Paste / Cut & Browser/DevTools shortcuts (Windows Ctrl + macOS Cmd)
+      // 4. Copy / Paste / Cut, AI Overlay Hotkeys & Browser/DevTools shortcuts
       const isClipboardShortcut =
         hasPrimaryMod && !e.shiftKey && ['c', 'v', 'x'].includes(lowerKey);
 
+      const isAiOverlayShortcut =
+        (hasPrimaryMod && e.shiftKey && ['l', 'k', 'a', ' '].includes(lowerKey)) ||
+        (hasPrimaryMod && !e.shiftKey && ['k', '\\', 'h'].includes(lowerKey)) ||
+        (e.altKey && (key === ' ' || code === 'Space'));
+
       const isForbiddenShortcut =
         isClipboardShortcut ||
+        isAiOverlayShortcut ||
         (hasPrimaryMod && ['u', 't', 'p', 's'].includes(lowerKey)) ||
         (hasPrimaryMod && e.shiftKey && ['i', 'j', 'c'].includes(lowerKey)) ||
         (e.altKey && (key === 'Tab' || key === 'F4')) ||
@@ -136,6 +142,7 @@ export const useExamSecurity = ({
         isWindowsOrMetaKey,
         isFunctionKey,
         isClipboardShortcut,
+        isAiOverlayShortcut,
         key,
         code,
         lowerKey,
@@ -165,6 +172,9 @@ export const useExamSecurity = ({
           const actionLabel =
             check.lowerKey === 'c' ? 'Copy' : check.lowerKey === 'v' ? 'Paste' : 'Cut';
           setKeyWarningMessage(`${actionLabel} is restricted during the exam.`);
+          setShowKeyWarning(true);
+        } else if (check.isAiOverlayShortcut) {
+          setKeyWarningMessage('Third-party AI / overlay shortcuts are blocked during the exam.');
           setShowKeyWarning(true);
         }
       }

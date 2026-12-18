@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { codingApi } from "@/services/codingApi";
 import { CodingExamSettings } from "@/types/coding";
 import { useFullscreenTabGuard } from "./useFullscreenTabGuard";
+import { useExtensionAndAppGuard } from "./useExtensionAndAppGuard";
 
 export interface KioskEnvironmentInfo {
   isKioskBrowser: boolean;
@@ -214,6 +215,25 @@ export const useCodingExamSecurity = ({
     },
   });
 
+  const envGuard = useExtensionAndAppGuard({
+    enabled: !paused && !isLocked,
+    blockOnExtension: true,
+    blockOnSidePanel: true,
+    blockOnAutomation: true,
+    onThreatDetected: (detected) => {
+      if (attemptId && !isLocked) {
+        void reportViolation(
+          "SUSPICIOUS_ACTIVITY",
+          `Prohibited browser extension / overlay signal: ${detected.join("; ")}`,
+          "high",
+          "Extension / Overlay Detected",
+          false,
+          false
+        );
+      }
+    },
+  });
+
   useEffect(() => {
     setIsFullscreen(guard.isFullscreen);
   }, [guard.isFullscreen]);
@@ -257,9 +277,14 @@ export const useCodingExamSecurity = ({
         "arrowright",
         "home",
         "end",
-        "escape",
       ]);
-      if (!hasPrimaryMod && !e.altKey && (safeNavKeys.has(key) || key.length === 1)) {
+      if (
+        !hasPrimaryMod &&
+        !e.altKey &&
+        !/^f([1-9]|1\d|2[0-4])$/i.test(key) &&
+        key !== "escape" &&
+        (safeNavKeys.has(key) || key.length === 1)
+      ) {
         return;
       }
 
@@ -273,6 +298,12 @@ export const useCodingExamSecurity = ({
 
       // DevTools & source inspection keys (Ctrl/Cmd+Shift+I/J/C, Cmd+Option+I/J/C, Ctrl/Cmd+U, F12)
       const isF12 = key === "f12" || e.code === "F12";
+      const isFunctionKey = /^f([1-9]|1\d|2[0-4])$/i.test(key) || /^f([1-9]|1\d|2[0-4])$/i.test(e.code || "");
+      const isEscapeKey = key === "escape" || e.code === "Escape";
+      const isAiOverlayShortcut =
+        (hasPrimaryMod && e.shiftKey && ["l", "k", "a", " "].includes(key)) ||
+        (hasPrimaryMod && !e.shiftKey && ["k", "\\", "h"].includes(key)) ||
+        (e.altKey && (key === " " || e.code === "Space"));
       const isDevToolsCombo =
         (hasPrimaryMod && e.shiftKey && ["i", "j", "c"].includes(key)) ||
         (e.metaKey && e.altKey && ["i", "j", "c"].includes(key));
@@ -284,6 +315,13 @@ export const useCodingExamSecurity = ({
             ? "SUSPICIOUS_ACTIVITY"
             : "RESTRICTED_SHORTCUT";
         blockedDetails = `Restricted inspection shortcut blocked (${e.key || e.code}).`;
+      } else if (isEscapeKey || isFunctionKey || isAiOverlayShortcut) {
+        blockedType = "RESTRICTED_SHORTCUT";
+        blockedDetails = isEscapeKey
+          ? "Escape key is locked during the coding examination."
+          : isFunctionKey
+            ? `Function key (${e.key || e.code}) is locked during the coding examination.`
+            : "Third-party AI / overlay shortcut blocked during the examination.";
       } else if (keyboardRules.blockSavePrint && hasPrimaryMod && ["s", "p"].includes(key)) {
         blockedType = "RESTRICTED_SHORTCUT";
         blockedDetails = `Restricted browser shortcut blocked (${e.metaKey ? "Cmd" : "Ctrl"}+${key.toUpperCase()}).`;
@@ -409,5 +447,8 @@ export const useCodingExamSecurity = ({
     clipboardRules,
     keyboardRules,
     logClipboardAttempt,
+    extensionThreats: envGuard.threats,
+    isExtensionBlocked: envGuard.isBlocked,
+    rescanEnvironment: envGuard.rescanEnvironment,
   };
 };

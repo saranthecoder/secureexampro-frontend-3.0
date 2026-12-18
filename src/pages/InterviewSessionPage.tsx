@@ -20,6 +20,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Lock,
+  Monitor,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -32,7 +33,11 @@ import { InterviewerAvatarPanel } from "@/components/interview/InterviewerAvatar
 import { VoiceResponseCapturePanel } from "@/components/interview/VoiceResponseCapturePanel";
 import { InterviewDetailedReportView } from "@/components/interview/InterviewDetailedReportView";
 import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
+import { ExtensionAndAppBlockerModal } from "@/components/security/ExtensionAndAppBlockerModal";
 import { useFullscreenTabGuard } from "@/hooks/useFullscreenTabGuard";
+import { useEntireScreenShare } from "@/hooks/useEntireScreenShare";
+import { useStudentProctorBroadcaster } from "@/hooks/useStudentProctorBroadcaster";
+import { useExtensionAndAppGuard } from "@/hooks/useExtensionAndAppGuard";
 import { interviewApi } from "@/services/interviewApi";
 import Swal from "sweetalert2";
 
@@ -50,13 +55,16 @@ export const InterviewSessionPage: React.FC = () => {
   const { templateId } = useParams<{ templateId: string }>();
   const navigate = useNavigate();
 
-  const storedRole = (() => {
+  const storedUserMeta = (() => {
     try {
-      return JSON.parse(localStorage.getItem("user") || "{}")?.role || "";
+      return JSON.parse(localStorage.getItem("user") || "{}");
     } catch {
-      return "";
+      return {};
     }
   })();
+  const storedRole = storedUserMeta?.role || "";
+  const storedStudentEmail = storedUserMeta?.email || "";
+  const storedStudentName = storedUserMeta?.name || storedStudentEmail;
   const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
   const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
   const [resettingTest, setResettingTest] = useState(false);
@@ -109,6 +117,7 @@ export const InterviewSessionPage: React.FC = () => {
   const activeInterviewSecurityEnabled = Boolean(
     session && conversationState !== "COMPLETED" && !session.terminated && session.status !== "terminated"
   );
+  const screenShare = useEntireScreenShare(conversationState !== "COMPLETED");
 
   const tts = useInterviewTtsPlayer({
     onPlaybackComplete: async () => {
@@ -157,8 +166,32 @@ export const InterviewSessionPage: React.FC = () => {
 
   startRecordingRef.current = recorder.startRecording;
 
+  const envGuard = useExtensionAndAppGuard({
+    enabled: conversationState !== "COMPLETED",
+    blockOnExtension: true,
+    blockOnSidePanel: true,
+    blockOnAutomation: true,
+    onThreatDetected: () => {
+      tts.stop();
+      if (recorder.isRecordingActive) {
+        recorder.stopRecording(false);
+      }
+    },
+  });
+
+  useStudentProctorBroadcaster({
+    enabled: activeInterviewSecurityEnabled && screenShare.isScreenShared,
+    examType: "interview",
+    examCode: session?.interviewCode || eligibility?.interview?.interviewCode || "",
+    studentEmail: storedStudentEmail,
+    studentName: storedStudentName,
+    screenStream: screenShare.screenStream,
+    acquireFallbackCamera: true,
+    environmentAlerts: envGuard.threats,
+  });
+
   const interviewGuard = useFullscreenTabGuard({
-    enabled: activeInterviewSecurityEnabled,
+    enabled: activeInterviewSecurityEnabled && screenShare.isScreenShared && !screenShare.isRequesting,
     requireFullscreen: true,
     maxStrikes: 3,
     graceSeconds: 5,
@@ -215,13 +248,23 @@ export const InterviewSessionPage: React.FC = () => {
     conversationEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [session?.conversationTurns?.length]);
 
-  // Ensure microphone stops immediately upon interview completion
+  // Ensure microphone stops immediately upon interview completion, and pause TTS/mic if screen share stops
   useEffect(() => {
     if (conversationState === "COMPLETED") {
       recorder.stopRecording(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationState]);
+
+  useEffect(() => {
+    if (activeInterviewSecurityEnabled && !screenShare.isScreenShared) {
+      tts.stop();
+      if (recorder.isRecordingActive) {
+        recorder.stopRecording(false);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeInterviewSecurityEnabled, screenShare.isScreenShared]);
 
   const handleRunMicTest = async () => {
     if (micTesting) {
@@ -426,6 +469,16 @@ export const InterviewSessionPage: React.FC = () => {
     return <CodingWorkspaceSkeleton />;
   }
 
+  if (envGuard.isBlocked && conversationState !== "COMPLETED") {
+    return (
+      <ExtensionAndAppBlockerModal
+        open={true}
+        threats={envGuard.threats}
+        onRescan={envGuard.rescanEnvironment}
+      />
+    );
+  }
+
   if (concurrentConflict) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
@@ -536,20 +589,26 @@ export const InterviewSessionPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Guided Pre-Interview Microphone, Audio & Readiness Check */}
+            {/* Guided Pre-Interview Microphone, Audio, Entire Screen Share & Readiness Check */}
             {(() => {
               const completedStepsCount =
-                (micTestPassed ? 1 : 0) + (speakerConfirmed ? 1 : 0) + (rulesConfirmed ? 1 : 0);
-              const allPreChecksPassed = micTestPassed && speakerConfirmed && rulesConfirmed;
+                (micTestPassed ? 1 : 0) +
+                (speakerConfirmed ? 1 : 0) +
+                (screenShare.isScreenShared ? 1 : 0) +
+                (rulesConfirmed ? 1 : 0);
+              const allPreChecksPassed =
+                micTestPassed && speakerConfirmed && screenShare.isScreenShared && rulesConfirmed;
               const nextStepHint = !micTestPassed
                 ? "Step 1: Test your microphone and speak a word"
                 : !speakerConfirmed
                   ? speakerTestDone
                     ? "Step 2: Confirm you can hear Saru clearly"
                     : "Step 2: Test your speaker & Saru's voice"
-                  : !rulesConfirmed
-                    ? "Step 3: Confirm environment & rules checklist"
-                    : "All readiness checks verified — Start Interview is active!";
+                  : !screenShare.isScreenShared
+                    ? "Step 3: Share your entire screen"
+                    : !rulesConfirmed
+                      ? "Step 4: Confirm environment & rules checklist"
+                      : "All readiness checks verified — Start Interview is active!";
 
               return (
                 <>
@@ -569,7 +628,7 @@ export const InterviewSessionPage: React.FC = () => {
                             : "bg-amber-500/15 text-amber-200 border-amber-400/30"
                         }`}
                       >
-                        {completedStepsCount} / 3 Checks Passed
+                        {completedStepsCount} / 4 Checks Passed
                       </Badge>
                     </div>
 
@@ -692,12 +751,65 @@ export const InterviewSessionPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* STEP 3: ENVIRONMENT & RULES ACKNOWLEDGEMENT */}
+                    {/* STEP 3: ENTIRE SCREEN SHARE */}
+                    <div
+                      className={`p-3 rounded-lg bg-slate-900 border space-y-2 transition-colors ${
+                        screenShare.isScreenShared
+                          ? "border-emerald-500/40"
+                          : micTestPassed && speakerConfirmed
+                            ? "border-indigo-400/60 ring-1 ring-indigo-500/20"
+                            : "border-slate-800"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-4 h-4 rounded-full bg-indigo-600/40 text-indigo-200 text-[10px] flex items-center justify-center font-black">
+                            3
+                          </span>
+                          Entire Screen Sharing
+                        </span>
+                        {screenShare.isScreenShared ? (
+                          <span className="text-emerald-400 text-[10px] flex items-center gap-1">
+                            <CheckCircle2 className="h-3 w-3" /> Entire Screen Shared
+                          </span>
+                        ) : (
+                          <span className="text-amber-300 text-[10px]">Required</span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        Share your <strong>Entire Screen</strong> (not a tab or single window) before starting or resuming the AI interview.
+                      </p>
+                      {screenShare.screenError && (
+                        <div className="text-[11px] text-red-300 bg-red-950/40 border border-red-500/30 px-2.5 py-1.5 rounded">
+                          {screenShare.screenError}
+                        </div>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={screenShare.isRequesting}
+                        onClick={screenShare.requestScreenShare}
+                        className={`w-full h-8 text-xs font-bold ${
+                          screenShare.isScreenShared
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 hover:bg-emerald-500/30"
+                            : "bg-amber-600 hover:bg-amber-500 text-white"
+                        }`}
+                      >
+                        <Monitor className="h-3.5 w-3.5 mr-1.5" />
+                        {screenShare.isScreenShared
+                          ? "Entire Screen Shared ✓"
+                          : screenShare.isRequesting
+                            ? "Awaiting Entire Screen Selection..."
+                            : "Share Entire Screen"}
+                      </Button>
+                    </div>
+
+                    {/* STEP 4: ENVIRONMENT & RULES ACKNOWLEDGEMENT */}
                     <label
                       className={`flex items-start gap-2.5 p-3 rounded-lg bg-slate-900 border cursor-pointer transition-colors ${
                         rulesConfirmed
                           ? "border-emerald-500/40"
-                          : micTestPassed && speakerConfirmed
+                          : micTestPassed && speakerConfirmed && screenShare.isScreenShared
                             ? "border-indigo-400/60 ring-1 ring-indigo-500/20"
                             : "border-slate-800"
                       }`}
@@ -709,7 +821,7 @@ export const InterviewSessionPage: React.FC = () => {
                         className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-950 text-emerald-500 focus:ring-indigo-500 accent-emerald-500"
                       />
                       <span className="text-[11px] text-slate-300 leading-relaxed">
-                        <strong className="text-white">Step 3 — Final Confirmation:</strong> I have tested my microphone and Saru&apos;s audio output, I am in a quiet environment, and I am ready to begin the interview.
+                        <strong className="text-white">Step 4 — Final Confirmation:</strong> I have shared my entire screen, tested my microphone and Saru&apos;s audio output, and I am ready to begin the interview.
                       </span>
                     </label>
 
@@ -741,28 +853,40 @@ export const InterviewSessionPage: React.FC = () => {
                     </Button>
 
                     <div className="flex items-center gap-3 ml-auto">
-                      {!eligibility.hasResumableSession && !allPreChecksPassed && (
+                      {!screenShare.isScreenShared ? (
                         <span className="text-[11px] text-amber-300 font-medium hidden sm:inline">
-                          Complete Steps 1–3 to unlock
+                          Share Entire Screen (Step 3) to continue
                         </span>
-                      )}
+                      ) : !eligibility.hasResumableSession && !allPreChecksPassed ? (
+                        <span className="text-[11px] text-amber-300 font-medium hidden sm:inline">
+                          Complete Steps 1–4 to unlock
+                        </span>
+                      ) : null}
                       <Button
                         onClick={async () => {
+                          if (!screenShare.isScreenShared) {
+                            const ok = await screenShare.requestScreenShare();
+                            if (!ok) return;
+                          }
                           tts.stop();
                           stopHardwareMicTest();
                           await interviewGuard.requestFullscreen();
                           startOrResumeInterview(false);
                         }}
-                        disabled={loading || (!eligibility.hasResumableSession && !allPreChecksPassed)}
+                        disabled={
+                          loading ||
+                          !screenShare.isScreenShared ||
+                          (!eligibility.hasResumableSession && !allPreChecksPassed)
+                        }
                         className={`font-bold px-6 transition-all ${
-                          eligibility.hasResumableSession || allPreChecksPassed
+                          screenShare.isScreenShared && (eligibility.hasResumableSession || allPreChecksPassed)
                             ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/25"
                             : "bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed"
                         }`}
                       >
                         {loading ? (
                           <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                        ) : eligibility.hasResumableSession || allPreChecksPassed ? (
+                        ) : screenShare.isScreenShared && (eligibility.hasResumableSession || allPreChecksPassed) ? (
                           <Play className="h-4 w-4 mr-2 fill-current" />
                         ) : (
                           <Lock className="h-4 w-4 mr-2" />
@@ -1244,35 +1368,67 @@ export const InterviewSessionPage: React.FC = () => {
         </div>
       </footer>
 
-      <ProctorReturnBlockerModal
-        open={interviewGuard.showBlocker || (activeInterviewSecurityEnabled && !interviewGuard.isFullscreen)}
-        title={
-          interviewGuard.showBlocker
-            ? interviewGuard.blockerTitle
-            : "Fullscreen Mode Required for AI Interview"
-        }
-        reason={
-          interviewGuard.showBlocker
-            ? interviewGuard.blockerReason
-            : "Please enter Fullscreen Mode to continue your AI technical interview. Exiting fullscreen or switching tabs up to 3 times or remaining away for 5 seconds will terminate the interview."
-        }
-        strikesUsed={interviewGuard.strikesUsed}
-        maxStrikes={interviewGuard.maxStrikes}
-        countdownSeconds={interviewGuard.showBlocker ? interviewGuard.countdownSeconds : null}
-        requireFullscreen={!interviewGuard.isFullscreen}
-        actionLabel={
-          interviewGuard.showBlocker && interviewGuard.countdownSeconds !== null
-            ? undefined
-            : "Re-enter Fullscreen & Continue"
-        }
-        onAction={() => {
-          if (interviewGuard.showBlocker) {
-            interviewGuard.handleReturnAction();
-          } else {
-            interviewGuard.requestFullscreen();
+      {activeInterviewSecurityEnabled && !screenShare.isScreenShared ? (
+        <div className="fixed inset-0 z-[10001] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl border-2 border-amber-500/70 bg-slate-900 p-7 text-center text-white space-y-5 shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center mx-auto">
+              <Monitor className="h-7 w-7 text-amber-400" />
+            </div>
+            <div className="space-y-2">
+              <h2 className="text-xl font-black tracking-tight">Entire Screen Share Required</h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {screenShare.screenError ||
+                  "You must share your Entire Screen (not a tab or window) to continue the AI Voice Interview."}
+              </p>
+            </div>
+            <Button
+              type="button"
+              disabled={screenShare.isRequesting}
+              onClick={async () => {
+                tts.stop();
+                const ok = await screenShare.requestScreenShare();
+                if (ok) {
+                  await interviewGuard.requestFullscreen();
+                }
+              }}
+              className="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm h-11 gap-2"
+            >
+              <Monitor className="h-4 w-4" />
+              {screenShare.isRequesting ? "Waiting for Screen Selection..." : "Share Entire Screen & Continue"}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <ProctorReturnBlockerModal
+          open={interviewGuard.showBlocker || (activeInterviewSecurityEnabled && !interviewGuard.isFullscreen)}
+          title={
+            interviewGuard.showBlocker
+              ? interviewGuard.blockerTitle
+              : "Fullscreen Mode Required for AI Interview"
           }
-        }}
-      />
+          reason={
+            interviewGuard.showBlocker
+              ? interviewGuard.blockerReason
+              : "Please enter Fullscreen Mode to continue your AI technical interview. Exiting fullscreen or switching tabs up to 3 times or remaining away for 5 seconds will terminate the interview."
+          }
+          strikesUsed={interviewGuard.strikesUsed}
+          maxStrikes={interviewGuard.maxStrikes}
+          countdownSeconds={interviewGuard.showBlocker ? interviewGuard.countdownSeconds : null}
+          requireFullscreen={!interviewGuard.isFullscreen}
+          actionLabel={
+            interviewGuard.showBlocker && interviewGuard.countdownSeconds !== null
+              ? undefined
+              : "Re-enter Fullscreen & Continue"
+          }
+          onAction={() => {
+            if (interviewGuard.showBlocker) {
+              interviewGuard.handleReturnAction();
+            } else {
+              interviewGuard.requestFullscreen();
+            }
+          }}
+        />
+      )}
     </div>
   );
 };

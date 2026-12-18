@@ -34,6 +34,9 @@ import {
   InterviewCandidateComparisonPayload,
 } from "@/types/interview";
 import { InterviewDetailedReportView } from "./InterviewDetailedReportView";
+import { useAdminProctorMonitor } from "@/hooks/useAdminProctorMonitor";
+import { LiveProctorGridPanel } from "@/components/proctor/LiveProctorGridPanel";
+import { LiveProctorViewerModal } from "@/components/proctor/LiveProctorViewerModal";
 import Swal from "sweetalert2";
 
 type AnalyticsSubTab = "overview" | "candidates" | "topics" | "compare";
@@ -70,6 +73,7 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const proctorMonitor = useAdminProctorMonitor("__ALL__", subTab === "overview");
 
   // Admin Detailed Inspector Modal
   const [detailOpen, setDetailOpen] = useState(false);
@@ -525,6 +529,12 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
           <div className="space-y-6 pt-2">
             {/* Live / Active Interview Sessions with Terminate Control */}
             <div className="p-4 rounded-xl border border-rose-200/80 bg-rose-50/30 space-y-3">
+              <LiveProctorGridPanel
+                snapshots={proctorMonitor.snapshotsList}
+                wsConnected={proctorMonitor.wsConnected}
+                onInspectLive={proctorMonitor.openLiveFeed}
+                title="Live AI Interview Screen & Camera Snapshots"
+              />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -572,15 +582,31 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                             </Badge>
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            <Button
-                              size="sm"
-                              disabled={terminatingSessionId === act.sessionId}
-                              onClick={() => handleTerminateActiveSession(act.sessionId, act.candidateName)}
-                              className="h-7 px-3 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold gap-1"
-                            >
-                              <Ban className="h-3 w-3" />
-                              {terminatingSessionId === act.sessionId ? "Terminating..." : "Terminate"}
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  proctorMonitor.openLiveFeed({
+                                    examCode: act.interviewCode,
+                                    studentEmail: act.candidateEmail,
+                                    studentName: act.candidateName,
+                                  })
+                                }
+                                className="h-7 px-2.5 text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold gap-1"
+                              >
+                                <Eye className="h-3 w-3" /> Live Feed
+                              </Button>
+                              <Button
+                                size="sm"
+                                disabled={terminatingSessionId === act.sessionId}
+                                onClick={() => handleTerminateActiveSession(act.sessionId, act.candidateName)}
+                                className="h-7 px-3 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold gap-1"
+                              >
+                                <Ban className="h-3 w-3" />
+                                {terminatingSessionId === act.sessionId ? "Terminating..." : "Terminate"}
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1043,6 +1069,22 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
           ) : null}
         </DialogContent>
       </Dialog>
+      <LiveProctorViewerModal
+        target={proctorMonitor.liveTarget}
+        status={proctorMonitor.liveStatus}
+        error={proctorMonitor.liveError}
+        screenStream={proctorMonitor.liveScreenStream}
+        cameraStream={proctorMonitor.liveCameraStream}
+        fallbackSnapshot={
+          proctorMonitor.liveTarget
+            ? proctorMonitor.getSnapshot(
+                proctorMonitor.liveTarget.examCode,
+                proctorMonitor.liveTarget.studentEmail
+              )
+            : null
+        }
+        onClose={proctorMonitor.closeLiveFeed}
+      />
     </div>
   );
 };
