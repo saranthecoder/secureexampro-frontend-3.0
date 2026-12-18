@@ -1,49 +1,69 @@
 import { useEffect, useCallback, useState, useRef } from 'react';
+import { useFullscreenTabGuard } from './useFullscreenTabGuard';
 
 interface UseExamSecurityOptions {
   enabled: boolean;
   paused?: boolean;
+  requireFullscreen?: boolean;
   maxWarnings?: number;
   onWarning?: (count: number, type: string) => void;
-  onDisqualify?: (count: number) => void;
+  onDisqualify?: (count: number, reason?: string) => void;
 }
 
 export const useExamSecurity = ({
   enabled,
   paused = false,
+  requireFullscreen = true,
   maxWarnings = 3,
   onWarning,
   onDisqualify,
 }: UseExamSecurityOptions) => {
-  const [tabSwitchCount, setTabSwitchCount] = useState(0);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showWarning, setShowWarning] = useState(false);
-  const [warningMessage, setWarningMessage] = useState('');
+  const [showKeyWarning, setShowKeyWarning] = useState(false);
+  const [keyWarningMessage, setKeyWarningMessage] = useState('');
   const warningCountRef = useRef(0);
-  const lastBlurTimeRef = useRef(0);
+
+  const guard = useFullscreenTabGuard({
+    enabled: enabled && !paused,
+    requireFullscreen,
+    maxStrikes: maxWarnings,
+    graceSeconds: 5,
+    onStrike: (_type, counts, reason, isFinal) => {
+      if (!isFinal) {
+        onWarning?.(counts.strikes, reason);
+      }
+    },
+    onTerminate: (reason, counts) => {
+      onDisqualify?.(counts.strikes, reason);
+    },
+  });
 
   const triggerWarning = useCallback(
     (message: string) => {
       warningCountRef.current += 1;
       const count = warningCountRef.current;
-      setTabSwitchCount(count);
       if (count >= maxWarnings) {
-        setWarningMessage(`${message} (Disqualified)`);
-        onDisqualify?.(count);
+        setKeyWarningMessage(`${message} (Disqualified)`);
+        onDisqualify?.(count, message);
       } else {
-        setWarningMessage(`${message} (Warning ${count}/${maxWarnings - 1})`);
-        setShowWarning(true);
+        setKeyWarningMessage(`${message} (Warning ${count}/${maxWarnings - 1})`);
+        setShowKeyWarning(true);
         onWarning?.(count, message);
       }
     },
     [maxWarnings, onWarning, onDisqualify]
   );
 
-  const dismissWarning = useCallback(() => setShowWarning(false), []);
+  const dismissWarning = useCallback(() => {
+    if (guard.showBlocker) {
+      guard.handleReturnAction();
+      return;
+    }
+    setShowKeyWarning(false);
+  }, [guard]);
 
   const enterFullscreen = useCallback(() => {
-    document.documentElement.requestFullscreen?.().catch(() => {});
-  }, []);
+    return guard.requestFullscreen();
+  }, [guard]);
 
   const exitFullscreen = useCallback(() => {
     document.exitFullscreen?.().catch(() => {});
@@ -58,12 +78,14 @@ export const useExamSecurity = ({
       e.preventDefault();
     };
 
-    // Trap & Block System Keyboards, Calculator Buttons, Windows Keys & Function Keys (F1 - F12)
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (paused) return;
+    // Trap & Block System Keyboards, Calculator Buttons, Windows Keys, Escape Key, Clipboard & All Function Keys (F1 - F24)
+    const isBlockedKeyEvent = (e: KeyboardEvent) => {
       const key = e.key || '';
       const code = e.code || '';
       const lowerKey = key.toLowerCase();
+      const hasPrimaryMod = e.ctrlKey || e.metaKey;
+
+      const isEscapeKey = key === 'Escape' || key === 'Esc' || code === 'Escape';
 
       // 1. Dedicated Hardware Calculator Keys
       const isCalculatorKey =
@@ -87,81 +109,98 @@ export const useExamSecurity = ({
         code === 'MetaRight' ||
         code === 'OSLeft' ||
         code === 'OSRight' ||
-        e.metaKey ||
-        (e.altKey && code === 'Space') || // Windows Search / PowerToys
-        (e.ctrlKey && key === 'Escape'); // Start Menu
+        (e.metaKey && key === 'Tab') ||
+        (e.altKey && code === 'Space') ||
+        (e.ctrlKey && key === 'Escape');
 
-      // 3. Function Keys (F1 through F12)
-      const isFunctionKey = /^F(1[0-2]|[1-9])$/i.test(key) || /^F(1[0-2]|[1-9])$/i.test(code);
+      // 3. All Function Keys (F1 through F24)
+      const isFunctionKey =
+        /^F([1-9]|1\d|2[0-4])$/i.test(key) ||
+        /^F([1-9]|1\d|2[0-4])$/i.test(code);
 
-      // 4. General forbidden key combinations
+      // 4. Copy / Paste / Cut & Browser/DevTools shortcuts (Windows Ctrl + macOS Cmd)
+      const isClipboardShortcut =
+        hasPrimaryMod && !e.shiftKey && ['c', 'v', 'x'].includes(lowerKey);
+
       const isForbiddenShortcut =
-        (e.ctrlKey && ['c', 'v', 'x', 'u', 'a', 't', 'p'].includes(lowerKey)) ||
-        (e.ctrlKey && e.shiftKey && ['i', 'j', 'c'].includes(lowerKey)) ||
-        (e.altKey && key === 'Tab') ||
-        (e.altKey && key === 'F4') ||
+        isClipboardShortcut ||
+        (hasPrimaryMod && ['u', 't', 'p', 's'].includes(lowerKey)) ||
+        (hasPrimaryMod && e.shiftKey && ['i', 'j', 'c'].includes(lowerKey)) ||
+        (e.altKey && (key === 'Tab' || key === 'F4')) ||
         key === 'PrintScreen';
 
-      if (isCalculatorKey || isWindowsOrMetaKey || isFunctionKey || isForbiddenShortcut) {
+      return {
+        blocked: isEscapeKey || isCalculatorKey || isWindowsOrMetaKey || isFunctionKey || isForbiddenShortcut,
+        isEscapeKey,
+        isCalculatorKey,
+        isWindowsOrMetaKey,
+        isFunctionKey,
+        isClipboardShortcut,
+        key,
+        code,
+        lowerKey,
+      };
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (paused) return;
+      const check = isBlockedKeyEvent(e);
+
+      if (check.blocked) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
 
-        if (isCalculatorKey) {
+        if (check.isCalculatorKey) {
           triggerWarning('System Calculator Key Blocked!');
-        } else if (isWindowsOrMetaKey) {
+        } else if (check.isWindowsOrMetaKey) {
           triggerWarning('Windows / System OS Key Blocked!');
-        } else if (isFunctionKey) {
-          triggerWarning(`Function Key (${key || code}) Blocked!`);
+        } else if (check.isFunctionKey) {
+          setKeyWarningMessage(`Function Key (${check.key || check.code}) is locked during the exam.`);
+          setShowKeyWarning(true);
+        } else if (check.isEscapeKey) {
+          setKeyWarningMessage('Escape key is locked during the exam.');
+          setShowKeyWarning(true);
+        } else if (check.isClipboardShortcut) {
+          const actionLabel =
+            check.lowerKey === 'c' ? 'Copy' : check.lowerKey === 'v' ? 'Paste' : 'Cut';
+          setKeyWarningMessage(`${actionLabel} is restricted during the exam.`);
+          setShowKeyWarning(true);
         }
       }
     };
 
-    // Disable copy/paste/cut
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (paused) return;
+      const check = isBlockedKeyEvent(e);
+      if (check.blocked) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    };
+
+    // Disable copy/paste/cut & drop
     const handleCopy = (e: ClipboardEvent) => {
       if (paused) return;
       e.preventDefault();
+      e.stopPropagation();
+      setKeyWarningMessage('Copy is restricted during the exam.');
+      setShowKeyWarning(true);
     };
     const handlePaste = (e: ClipboardEvent) => {
       if (paused) return;
       e.preventDefault();
+      e.stopPropagation();
+      setKeyWarningMessage('Paste is restricted during the exam.');
+      setShowKeyWarning(true);
     };
     const handleCut = (e: ClipboardEvent) => {
       if (paused) return;
       e.preventDefault();
-    };
-
-    // Detect tab switching
-    const handleVisibilityChange = () => {
-      if (paused) return;
-      if (document.hidden) {
-        const now = Date.now();
-        if (now - lastBlurTimeRef.current > 1500) {
-          lastBlurTimeRef.current = now;
-          triggerWarning('Tab switch / background app detected!');
-        }
-      }
-    };
-
-    // Detect focus loss to external applications (ignore same-page / embedded elements)
-    const handleWindowBlur = () => {
-      if (paused) return;
-      if (document.hasFocus()) return;
-      if (document.activeElement?.tagName === 'IFRAME') return;
-      const now = Date.now();
-      if (now - lastBlurTimeRef.current > 1500) {
-        lastBlurTimeRef.current = now;
-        triggerWarning('Focus lost to external application!');
-      }
-    };
-
-    // Detect fullscreen changes
-    const handleFullscreenChange = () => {
-      const fs = !!document.fullscreenElement;
-      setIsFullscreen(fs);
-      if (!fs && enabled && !paused) {
-        triggerWarning('Fullscreen exited!');
-      }
+      e.stopPropagation();
+      setKeyWarningMessage('Cut is restricted during the exam.');
+      setShowKeyWarning(true);
     };
 
     // Block page unload
@@ -173,34 +212,36 @@ export const useExamSecurity = ({
 
     document.addEventListener('contextmenu', handleContextMenu);
     document.addEventListener('keydown', handleKeyDown, true);
-    document.addEventListener('keyup', handleKeyDown, true);
-    document.addEventListener('copy', handleCopy);
-    document.addEventListener('paste', handlePaste);
-    document.addEventListener('cut', handleCut);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    window.addEventListener('blur', handleWindowBlur);
+    document.addEventListener('keyup', handleKeyUp, true);
+    document.addEventListener('copy', handleCopy, true);
+    document.addEventListener('paste', handlePaste, true);
+    document.addEventListener('cut', handleCut, true);
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
       document.removeEventListener('contextmenu', handleContextMenu);
       document.removeEventListener('keydown', handleKeyDown, true);
-      document.removeEventListener('keyup', handleKeyDown, true);
-      document.removeEventListener('copy', handleCopy);
-      document.removeEventListener('paste', handlePaste);
-      document.removeEventListener('cut', handleCut);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      window.removeEventListener('blur', handleWindowBlur);
+      document.removeEventListener('keyup', handleKeyUp, true);
+      document.removeEventListener('copy', handleCopy, true);
+      document.removeEventListener('paste', handlePaste, true);
+      document.removeEventListener('cut', handleCut, true);
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [enabled, triggerWarning]);
+  }, [enabled, paused, triggerWarning]);
+
+  const totalStrikes = guard.strikesUsed;
 
   return {
-    tabSwitchCount,
-    isFullscreen,
-    showWarning,
-    warningMessage,
+    tabSwitchCount: guard.tabSwitchCount,
+    fullScreenExitCount: guard.fullScreenExitCount,
+    totalStrikes,
+    maxStrikes: guard.maxStrikes,
+    isFullscreen: guard.isFullscreen,
+    showWarning: guard.showBlocker || showKeyWarning,
+    warningTitle: guard.showBlocker ? guard.blockerTitle : 'Security Alert',
+    warningMessage: guard.showBlocker ? guard.blockerReason : keyWarningMessage,
+    countdownSeconds: guard.showBlocker ? guard.countdownSeconds : null,
+    needsFullscreenReturn: guard.needsFullscreenReturn,
     dismissWarning,
     triggerWarning,
     enterFullscreen,

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { codingApi } from "@/services/codingApi";
 import { CodingExamSettings } from "@/types/coding";
+import { useFullscreenTabGuard } from "./useFullscreenTabGuard";
 
 export interface KioskEnvironmentInfo {
   isKioskBrowser: boolean;
@@ -67,10 +68,31 @@ export const useCodingExamSecurity = ({
     Boolean(settings?.kioskMode?.requireManagedKiosk && !kioskInfo.isKioskBrowser)
   );
 
-  const lastFocusEventRef = useRef(0);
   const lastShortcutEventRef = useRef(0);
   const lastDevToolsEventRef = useRef(0);
   const devToolsBaselineRef = useRef(false);
+  const terminationNotifiedRef = useRef(false);
+
+  const maxAllowedAwayStrikes = Math.min(
+    3,
+    Math.max(1, Number(settings?.maxTabSwitches || 3)),
+    Math.max(1, Number(settings?.maxFullscreenExits || 3))
+  );
+
+  const notifyTerminationOnce = useCallback(
+    (type: "auto_submit" | "disable", reason: string) => {
+      if (terminationNotifiedRef.current) return;
+      terminationNotifiedRef.current = true;
+      setIsLocked(true);
+      setLockReason(reason);
+      if (type === "auto_submit") {
+        onAutoSubmitted?.(reason);
+      } else {
+        onAttemptsDisabled?.(reason);
+      }
+    },
+    [onAttemptsDisabled, onAutoSubmitted]
+  );
 
   // Resolved granular restriction rules
   const keyboardRules = useMemo(() => {
@@ -139,17 +161,17 @@ export const useCodingExamSecurity = ({
         }
 
         if (res?.autoSubmitted) {
-          setIsLocked(true);
-          setLockReason(
+          notifyTerminationOnce(
+            "auto_submit",
             res.thresholdReason || "Examination was automatically submitted due to policy threshold."
           );
-          onAutoSubmitted?.(res.thresholdReason || "Security threshold reached");
+          return res;
         } else if (res?.attemptsDisabled || res?.isTerminated) {
-          setIsLocked(true);
-          setLockReason(
-            res.thresholdReason || "Further coding attempts have been disabled for administrator review."
+          notifyTerminationOnce(
+            "disable",
+            res.thresholdReason || "Terminated due to fullscreen exit or tab switch policy violation."
           );
-          onAttemptsDisabled?.(res.thresholdReason || "Attempts disabled");
+          return res;
         } else if (res?.actionTaken === "flag_review") {
           setWarningTitle("Session Flagged for Administrator Review");
           setWarningMessage(
@@ -159,98 +181,64 @@ export const useCodingExamSecurity = ({
           setWarningTitle("Policy Threshold Warning");
           setWarningMessage(`${details}. Continuing this behavior may trigger administrative review.`);
         }
+        return res;
       } catch {
         // Non-fatal network error while recording telemetry
+        return null;
       }
     },
-    [attemptId, isLocked, kioskInfo, onAttemptsDisabled, onAutoSubmitted, paused]
+    [attemptId, isLocked, kioskInfo, notifyTerminationOnce, paused]
   );
 
-  const requestFullscreenStart = useCallback(async () => {
-    try {
-      if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+  const guard = useFullscreenTabGuard({
+    enabled: !paused && hasEnteredExam && !isLocked && (fullscreenEnabled || settings?.enableTabSwitchDetection !== false),
+    requireFullscreen: fullscreenEnabled && !kioskInfo.isKioskBrowser,
+    maxStrikes: maxAllowedAwayStrikes,
+    graceSeconds: 5,
+    onStrike: async (type, _counts, reason, isFinal) => {
+      const res = await reportViolation(
+        type,
+        reason,
+        isFinal || type === "FULLSCREEN_EXIT" ? "high" : "medium",
+        type === "FULLSCREEN_EXIT" ? "Fullscreen Mode Required" : "Tab Switch Detected",
+        false,
+        false
+      );
+      // Ensure legacy coding exams without disable_attempts still terminate on 3rd strike
+      if (isFinal && res && !res.isTerminated && !res.attemptsDisabled && !res.autoSubmitted) {
+        await reportViolation("RETURN_TIMEOUT", reason, "high", "Exam Terminated", false, false);
       }
-      setIsFullscreen(true);
-    } catch {
-      // Some embedded WebViews block requestFullscreen unless user-initiated
-    } finally {
-      setHasEnteredExam(true);
-      setRequireFullscreenReturn(false);
-      setShowWarning(false);
-    }
-  }, []);
+    },
+    onTerminate: async (reason, _counts, trigger) => {
+      if (trigger === "return_timeout") {
+        await reportViolation("RETURN_TIMEOUT", reason, "high", "Exam Terminated", false, false);
+      }
+      notifyTerminationOnce("disable", reason);
+    },
+  });
+
+  useEffect(() => {
+    setIsFullscreen(guard.isFullscreen);
+  }, [guard.isFullscreen]);
+
+  const requestFullscreenStart = useCallback(async () => {
+    await guard.requestFullscreen();
+    setHasEnteredExam(true);
+    setRequireFullscreenReturn(false);
+    setShowWarning(false);
+  }, [guard]);
 
   const dismissWarning = useCallback(async () => {
+    if (guard.showBlocker) {
+      await guard.handleReturnAction();
+      return;
+    }
     if (requireFullscreenReturn && fullscreenEnabled && !document.fullscreenElement) {
       await requestFullscreenStart();
       return;
     }
     setShowWarning(false);
-  }, [fullscreenEnabled, requestFullscreenStart, requireFullscreenReturn]);
-
-  // 1. Fullscreen Monitoring
-  useEffect(() => {
-    if (paused || !hasEnteredExam || !fullscreenEnabled || kioskInfo.isKioskBrowser) return;
-
-    const handleFullscreenChange = () => {
-      const fs = Boolean(document.fullscreenElement);
-      setIsFullscreen(fs);
-      if (!fs && hasEnteredExam && !isLocked && !paused) {
-        reportViolation(
-          "FULLSCREEN_EXIT",
-          "Fullscreen mode exited during the active examination.",
-          "high",
-          "Fullscreen Mode Required",
-          true,
-          true
-        );
-      }
-    };
-
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
-    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
-  }, [fullscreenEnabled, hasEnteredExam, isLocked, kioskInfo.isKioskBrowser, paused, reportViolation]);
-
-  // 2. Tab Switching, Minimization & Window Focus Monitoring
-  useEffect(() => {
-    if (paused || !hasEnteredExam || isLocked || settings?.enableTabSwitchDetection === false) return;
-
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        const now = Date.now();
-        if (now - lastFocusEventRef.current > 1200) {
-          lastFocusEventRef.current = now;
-          reportViolation(
-            "TAB_SWITCH",
-            "Browser tab change or window minimization detected.",
-            "medium",
-            "Tab Switch Detected"
-          );
-        }
-      }
-    };
-
-    const handleWindowBlur = () => {
-      const now = Date.now();
-      if (now - lastFocusEventRef.current > 1200) {
-        lastFocusEventRef.current = now;
-        reportViolation(
-          "WINDOW_BLUR",
-          "Browser window focus moved outside the examination workspace.",
-          "low",
-          "Window Focus Changed"
-        );
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("blur", handleWindowBlur);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("blur", handleWindowBlur);
-    };
-  }, [hasEnteredExam, isLocked, paused, reportViolation, settings?.enableTabSwitchDetection]);
+  }, [fullscreenEnabled, guard, requestFullscreenStart, requireFullscreenReturn]);
 
   // 3. Configurable Keyboard Restrictions (Editor-Safe, macOS Cmd + Windows/Linux Ctrl)
   useEffect(() => {
@@ -411,10 +399,13 @@ export const useCodingExamSecurity = ({
     requireFullscreenBeforeStart,
     requestFullscreenStart,
     violationCount,
-    showWarning,
-    warningTitle,
-    warningMessage,
-    requireFullscreenReturn,
+    strikesUsed: guard.strikesUsed,
+    maxStrikes: guard.maxStrikes,
+    countdownSeconds: guard.showBlocker ? guard.countdownSeconds : null,
+    showWarning: guard.showBlocker || showWarning,
+    warningTitle: guard.showBlocker ? guard.blockerTitle : warningTitle,
+    warningMessage: guard.showBlocker ? guard.blockerReason : warningMessage,
+    requireFullscreenReturn: guard.showBlocker ? guard.needsFullscreenReturn : requireFullscreenReturn,
     dismissWarning,
     isLocked,
     lockReason,

@@ -28,6 +28,7 @@ import CodingProblemStatementView from "./CodingProblemStatementView";
 import { codingApi } from "@/services/codingApi";
 import { useServerExamTimer } from "@/hooks/useServerExamTimer";
 import { useCodingExamSecurity } from "@/hooks/useCodingExamSecurity";
+import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
 import {
   CodingExamWorkspacePayload,
   CodingExecutionResult,
@@ -321,10 +322,12 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
     },
     onAttemptsDisabled: async (reason) => {
       await Swal.fire({
-        title: "Attempts Disabled Pending Review",
-        text: reason || "Further code modifications have been disabled and recorded for administrator review.",
-        icon: "warning",
-        confirmButtonColor: "#d97706",
+        title: "Exam Terminated",
+        text:
+          reason ||
+          "You exceeded the maximum allowed fullscreen exits / tab switches or did not return within 5 seconds.",
+        icon: "error",
+        confirmButtonColor: "#dc2626",
       });
       onAttemptFinished?.();
     },
@@ -1196,23 +1199,24 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
         </div>
       )}
 
-      {/* Security Warning Modal */}
-      {security.showWarning && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-sm w-full text-center space-y-4 shadow-2xl">
-            <Shield className="h-10 w-10 text-amber-400 mx-auto" />
-            <h3 className="text-base font-bold text-white">{security.warningTitle}</h3>
-            <p className="text-xs text-slate-300 leading-relaxed">{security.warningMessage}</p>
-            <Button
-              type="button"
-              onClick={security.dismissWarning}
-              className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs h-10"
-            >
-              {security.requireFullscreenReturn ? "Re-enter Fullscreen & Continue" : "Return to Examination"}
-            </Button>
-          </div>
-        </div>
-      )}
+      {/* Security Warning & 5-Second Return Grace Modal */}
+      <ProctorReturnBlockerModal
+        open={security.showWarning}
+        title={security.warningTitle}
+        reason={security.warningMessage}
+        strikesUsed={security.strikesUsed}
+        maxStrikes={security.maxStrikes}
+        countdownSeconds={security.countdownSeconds}
+        requireFullscreen={security.requireFullscreenReturn}
+        actionLabel={
+          security.countdownSeconds !== null
+            ? undefined
+            : security.requireFullscreenReturn
+              ? "Re-enter Fullscreen & Continue"
+              : "Return to Examination"
+        }
+        onAction={security.dismissWarning}
+      />
     </div>
   );
 };

@@ -230,12 +230,20 @@ export function useInterviewEngine(templateId?: string) {
   );
 
   const finishInterview = useCallback(
-    async (reason = "completed") => {
+    async (
+      reason = "completed",
+      meta?: {
+        terminationReason?: string;
+        terminatedBy?: string;
+        tabSwitchCount?: number;
+        fullScreenExitCount?: number;
+      }
+    ) => {
       if (!session) return null;
       setSubmitting(true);
       setError(null);
       try {
-        const updated = await interviewApi.finishSession(session.sessionId, reason);
+        const updated = await interviewApi.finishSession(session.sessionId, reason, meta);
         setSession(updated);
         syncClockFromSession(updated);
         return updated;

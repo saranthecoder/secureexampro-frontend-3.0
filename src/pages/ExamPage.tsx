@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Swal from "sweetalert2";
 import { useParams, useNavigate } from "react-router-dom";
 import { useExamSecurity } from "@/hooks/useExamSecurity";
+import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
 import { useExamTimer } from "@/hooks/useExamTimer";
 import { Button } from "@/components/ui/button";
 import Loader from "@/components/Loader";
@@ -101,6 +102,7 @@ const ExamPage = () => {
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [offlineSyncPending, setOfflineSyncPending] = useState(false);
   const [isTerminatedByAdmin, setIsTerminatedByAdmin] = useState(false);
+  const [securityTerminationReason, setSecurityTerminationReason] = useState("");
 
   // Coding Hybrid Assessment States (Panel Question Paper Sharing Only)
   const [assignedSet, setAssignedSet] = useState("");
@@ -156,29 +158,40 @@ const ExamPage = () => {
   }, [terminalLogs, terminalMode]);
 
   // =======================
-  // 🔐 SECURITY HOOK (Tab switches & Fullscreen, max warnings: 3)
+  // 🔐 SECURITY HOOK (Max 3 fullscreen exits / tab switches + 5s return window)
   // =======================
+  const fullscreenRequired = !!(exam?.trackFullScreenExit !== false && (exam?.aiProctorActive ? exam.trackFullScreenExit : true));
   const {
     tabSwitchCount,
+    fullScreenExitCount,
+    totalStrikes,
+    maxStrikes,
     showWarning,
+    warningTitle,
     warningMessage,
+    countdownSeconds,
+    needsFullscreenReturn,
     dismissWarning,
     triggerWarning,
     enterFullscreen,
     exitFullscreen,
     isFullscreen,
   } = useExamSecurity({
-    enabled: started && !submitted,
+    enabled: started && !submitted && !isTerminatedByAdmin && !securityTerminationReason,
     paused: false,
-    maxWarnings: exam?.maxTabSwitches || 3,
-    onDisqualify: (count) => {
+    requireFullscreen: fullscreenRequired,
+    maxWarnings: Math.min(3, Math.max(1, Number(exam?.maxTabSwitches || 3))),
+    onDisqualify: (count, reason) => {
+      const resolvedReason =
+        reason || `Terminated: Exited fullscreen or switched tabs (${count}/3).`;
+      setSecurityTerminationReason(resolvedReason);
       Swal.fire({
-        title: "Exam Auto-Terminated",
-        text: `You exceeded the maximum allowed tab switch / focus warnings (${count}). Your exam has been auto-submitted.`,
+        title: "Exam Terminated",
+        text: `${resolvedReason} Your exam has been terminated directly.`,
         icon: "error",
-        confirmButtonColor: "#ef4444"
+        confirmButtonColor: "#dc2626",
       });
-      submitExam(count, faceWarningCount, true);
+      submitExam(count, faceWarningCount, true, resolvedReason);
     }
   });
 
@@ -424,7 +437,6 @@ const ExamPage = () => {
   const [showNoiseWarningModal, setShowNoiseWarningModal] = useState(false);
   const [noiseWarningMessage, setNoiseWarningMessage] = useState("");
   const [internetIssueCount, setInternetIssueCount] = useState(0);
-  const [fullScreenExitCount, setFullScreenExitCount] = useState(0);
   const [screenShareViolationCount, setScreenShareViolationCount] = useState(0);
   const isSubmittingOrCompleted = useRef(false);
 
@@ -634,36 +646,7 @@ const ExamPage = () => {
     prevScreenStream.current = screenStream;
   }, [screenStream, started, submitted, screenShareRequired]);
 
-  // ==========================================
-  // 🖥️ Fullscreen Exit Warnings & Threshold Termination
-  // ==========================================
-  const fullscreenRequired = !!(exam?.trackFullScreenExit !== false && (exam?.aiProctorActive ? exam.trackFullScreenExit : true));
-  const maxFullscreenExits = exam?.maxFullScreenExits || 3;
-  const prevIsFullscreen = useRef(false);
-  const hasEnteredFullscreenOnce = useRef(false);
-
-  useEffect(() => {
-    if (!started || submitted || isSubmittingOrCompleted.current || !fullscreenRequired) return;
-
-    if (isFullscreen) {
-      hasEnteredFullscreenOnce.current = true;
-    } else if (hasEnteredFullscreenOnce.current && prevIsFullscreen.current && !isFullscreen) {
-      setFullScreenExitCount((prev) => {
-        const next = prev + 1;
-        if (next >= maxFullscreenExits) {
-          Swal.fire({
-            title: "Exam Auto-Terminated",
-            text: `You exited fullscreen ${next} times (Max allowed: ${maxFullscreenExits}). Your exam has been auto-submitted.`,
-            icon: "error",
-            confirmButtonColor: "#ef4444"
-          });
-          submitExam(tabSwitchCount, faceWarningCount, true);
-        }
-        return next;
-      });
-    }
-    prevIsFullscreen.current = isFullscreen;
-  }, [isFullscreen, started, submitted, fullscreenRequired, maxFullscreenExits, tabSwitchCount, faceWarningCount]);
+  // Fullscreen & tab-switch strikes (max 3, 5s return window) are enforced inside useExamSecurity.
 
   // Lobby face verification effect
   useEffect(() => {
@@ -816,11 +799,26 @@ const ExamPage = () => {
   const submitExam = async (
     finalTabSwitchCount: number,
     finalFaceWarningCount: number = 0,
-    faceTurnTerminated: boolean = false
+    terminatedViolation: boolean = false,
+    terminationReasonArg: string = ""
   ) => {
     if (submitting || submitLock.current || offlineSyncPending) return; // prevent double submit
     isSubmittingOrCompleted.current = true;
     submitLock.current = true;
+
+    const resolvedTerminated = Boolean(
+      isTerminatedByAdmin || terminatedViolation || securityTerminationReason || terminationReasonArg
+    );
+    const resolvedTerminationReason = resolvedTerminated
+      ? terminationReasonArg ||
+        securityTerminationReason ||
+        (isTerminatedByAdmin
+          ? "Your exam session has been terminated by the administrator."
+          : "Terminated due to exiting fullscreen or switching tabs.")
+      : "";
+    if (resolvedTerminated && !isTerminatedByAdmin && resolvedTerminationReason) {
+      setSecurityTerminationReason(resolvedTerminationReason);
+    }
 
     const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
     const builtPaperSubmissions = isPaperCodeAssessment
@@ -839,8 +837,9 @@ const ExamPage = () => {
       answers: isPaperCodeAssessment ? [] : answers || [],
       assignedSet: isPaperCodeAssessment ? assignedSet || currentSetObj?.setName || "Set A" : "",
       codeSubmissions: builtPaperSubmissions,
-      terminated: isTerminatedByAdmin,
-      tabSwitch: finalTabSwitchCount > 0,
+      terminated: resolvedTerminated,
+      terminationReason: resolvedTerminationReason,
+      tabSwitch: finalTabSwitchCount > 0 || fullScreenExitCount > 0,
       tabSwitchCount: finalTabSwitchCount,
       faceWarningCount: finalFaceWarningCount,
       noiseWarningCount: noiseWarningCount,
@@ -1581,20 +1580,21 @@ const ExamPage = () => {
     return <ExamPageSkeleton />;
   }
 
-  if (isTerminatedByAdmin) {
+  if (isTerminatedByAdmin || securityTerminationReason) {
     return (
       <div className="fixed inset-0 z-[9999] bg-slate-950 flex flex-col items-center justify-center text-white p-6 font-sans">
         <div className="absolute inset-0 bg-gradient-to-b from-blue-955/20 via-transparent to-slate-955/40 pointer-events-none" />
         
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-6 shadow-2xl relative z-10">
+        <div className="max-w-md w-full bg-slate-900 border border-red-500/40 rounded-3xl p-8 text-center space-y-6 shadow-2xl relative z-10">
           <div className="mx-auto w-16 h-16 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 animate-pulse">
             <AlertTriangle className="h-8 w-8" />
           </div>
 
           <div className="space-y-2 text-center">
             <h2 className="text-2xl font-black tracking-tight text-white font-mono">Exam Terminated</h2>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              Your exam session has been terminated by the administrator. Any responses submitted up to this point have been saved.
+            <p className="text-slate-300 text-xs leading-relaxed">
+              {securityTerminationReason ||
+                "Your exam session has been terminated by the administrator. Any responses submitted up to this point have been saved."}
             </p>
           </div>
 
@@ -2315,44 +2315,31 @@ const ExamPage = () => {
   }
 
   // =======================
-  // FULLSCREEN EXITED BLOCKER
+  // FULLSCREEN & 5-SECOND RETURN GRACE BLOCKER
   // =======================
-  if (started && !submitted && fullscreenRequired && !isFullscreen) {
+  if (started && !submitted && ((fullscreenRequired && !isFullscreen) || showWarning)) {
     return (
-      <div className="fixed inset-0 z-[9999] bg-slate-950 flex flex-col items-center justify-center text-white p-6 font-sans">
-        <div className="absolute inset-0 bg-gradient-to-b from-blue-955/20 via-transparent to-slate-955/40 pointer-events-none" />
-        
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-6 shadow-2xl relative z-10">
-          <div className="mx-auto w-16 h-16 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 animate-pulse">
-            <AlertTriangle className="h-8 w-8" />
-          </div>
-
-          <div className="space-y-2 text-center">
-            <h2 className="text-2xl font-black tracking-tight text-white">Fullscreen Mode Exited</h2>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              To ensure assessment integrity, you cannot view questions or write the exam outside of fullscreen mode.
-            </p>
-          </div>
-
-          <div className="p-4 bg-slate-950 border border-slate-800/80 rounded-2xl text-left text-xs space-y-2 text-slate-400">
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
-              Tab switches & exits are logged dynamically.
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500" />
-              Exiting fullscreen repeatedly is logged and reported to the proctoring administrator.
-            </div>
-          </div>
-
-          <Button
-            className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold h-12 text-sm shadow-md transition-all rounded-xl flex items-center justify-center gap-2"
-            onClick={enterFullscreen}
-          >
-            <Maximize className="h-4 w-4" /> Re-enter Fullscreen Mode
-          </Button>
-        </div>
-      </div>
+      <ProctorReturnBlockerModal
+        open={true}
+        title={showWarning ? warningTitle : "Fullscreen Mode Required"}
+        reason={
+          showWarning
+            ? warningMessage
+            : "To ensure assessment integrity, you must remain in Fullscreen Mode throughout CBT & NotePad Code assessments."
+        }
+        strikesUsed={totalStrikes}
+        maxStrikes={maxStrikes}
+        countdownSeconds={countdownSeconds}
+        requireFullscreen={fullscreenRequired && !isFullscreen}
+        actionLabel={
+          countdownSeconds !== null
+            ? undefined
+            : needsFullscreenReturn || (fullscreenRequired && !isFullscreen)
+              ? "Re-enter Fullscreen Mode"
+              : "Return to Exam"
+        }
+        onAction={showWarning ? dismissWarning : enterFullscreen}
+      />
     );
   }
 
@@ -2390,18 +2377,7 @@ const ExamPage = () => {
         </div>
       )}
 
-      {/* WARNING MODAL */}
-      {showWarning && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
-          <div className="bg-white p-6 rounded-md shadow-lg w-[350px] text-center font-roboto">
-            <AlertTriangle className="mx-auto mb-2 text-red-600 h-10 w-10 animate-bounce" />
-            <p className="mb-4 text-sm font-semibold text-gray-700">{warningMessage}</p>
-            <Button onClick={dismissWarning} className="bg-[#0b3d91] hover:bg-[#082d6e] text-white">
-              Return
-            </Button>
-          </div>
-        </div>
-      )}
+      {/* NON-FULLSCREEN SECURITY WARNING MODAL FALLBACK */}
 
 
 
@@ -3127,7 +3103,25 @@ const ExamPage = () => {
         const lineCount = currentTypedCode ? currentTypedCode.split("\n").length : 1;
 
         return (
-          <div className="max-w-[1440px] mx-auto px-4 py-4 font-sans flex flex-col gap-3 min-h-[calc(100vh-80px)]">
+          <div
+            className="max-w-[1440px] mx-auto px-4 py-4 font-sans flex flex-col gap-3 min-h-[calc(100vh-80px)] select-none"
+            onCopy={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onPaste={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onCut={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
             {/* Compact Status Header */}
             <div className="bg-white border border-slate-200 rounded-xl px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -3213,7 +3207,7 @@ const ExamPage = () => {
                       <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
                         Sample Input / Output
                       </div>
-                      <pre className="p-3 rounded-lg bg-slate-900 text-emerald-300 font-mono text-xs whitespace-pre-wrap leading-relaxed">
+                      <pre className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-800 font-mono text-xs whitespace-pre-wrap leading-relaxed">
                         {activeProb.sampleInputOutput}
                       </pre>
                     </div>
@@ -3253,21 +3247,21 @@ const ExamPage = () => {
                 </div>
               </div>
 
-              {/* RIGHT HALF: PLAIN CODE NOTEPAD */}
-              <div className="bg-slate-950 border border-slate-800 rounded-xl shadow-sm flex flex-col overflow-hidden text-white">
-                <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              {/* RIGHT HALF: PLAIN CODE NOTEPAD (LIGHT THEME ONLY + CLIPBOARD & KEY LOCK) */}
+              <div className="bg-white border border-slate-200 rounded-xl shadow-sm flex flex-col overflow-hidden text-slate-900">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-black text-emerald-400 uppercase tracking-wider">
+                    <span className="text-xs font-black text-emerald-700 uppercase tracking-wider">
                       Code Notepad ({(activeProb.language || "java").toUpperCase()})
                     </span>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-medium">
-                      No Live Compiler • Admin Evaluates Later
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-white text-slate-600 border border-slate-200 font-medium">
+                      Light Mode • Copy/Paste Restricted
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
+                  <div className="flex items-center gap-2 text-[10px] font-mono text-slate-500">
                     <span>Lines: {lineCount} • Chars: {currentTypedCode.length}</span>
                     {paperSaveStamp && (
-                      <span className="text-emerald-400 font-bold">Saved {paperSaveStamp}</span>
+                      <span className="text-emerald-700 font-bold">Saved {paperSaveStamp}</span>
                     )}
                   </div>
                 </div>
@@ -3275,7 +3269,48 @@ const ExamPage = () => {
                 <textarea
                   value={currentTypedCode}
                   onChange={(e) => updatePaperNotepadAnswer(safeIdx, e.target.value)}
+                  onCopy={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onCut={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onBeforeInput={(e: any) => {
+                    const inputType = e?.nativeEvent?.inputType || "";
+                    if (inputType === "insertFromPaste" || inputType === "insertFromDrop") {
+                      e.preventDefault();
+                    }
+                  }}
                   onKeyDown={(e) => {
+                    const key = e.key || "";
+                    const code = e.code || "";
+                    const lowerKey = key.toLowerCase();
+                    const isFKey = /^F([1-9]|1\d|2[0-4])$/i.test(key) || /^F([1-9]|1\d|2[0-4])$/i.test(code);
+                    const isEsc = key === "Escape" || key === "Esc" || code === "Escape";
+                    const isClip = (e.ctrlKey || e.metaKey) && ["c", "v", "x"].includes(lowerKey);
+                    if (isFKey || isEsc || isClip) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      return;
+                    }
                     if (e.key === "Tab") {
                       e.preventDefault();
                       const target = e.currentTarget;
@@ -3296,11 +3331,11 @@ const ExamPage = () => {
                   autoCorrect="off"
                   autoCapitalize="off"
                   placeholder={`// Type your ${(activeProb.language || "java").toUpperCase()} code solution for Question ${safeIdx + 1} here...\n// Example:\nimport java.util.*;\n\npublic class Solution {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        // Write your solution\n    }\n}`}
-                  className="flex-1 w-full min-h-[380px] p-4 bg-slate-950 text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none placeholder:text-slate-600"
+                  className="flex-1 w-full min-h-[380px] p-4 bg-white text-slate-900 font-mono text-sm leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500/20 placeholder:text-slate-400"
                 />
 
                 {/* Bottom Question Navigation & Submission Footer */}
-                <div className="px-4 py-3 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -3309,13 +3344,13 @@ const ExamPage = () => {
                       void syncPaperDraftNow();
                       setCurrentCodingProblemIndex((prev) => Math.max(0, prev - 1));
                     }}
-                    className="h-9 px-3.5 text-xs font-bold border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800 hover:text-white disabled:opacity-40 gap-1"
+                    className="h-9 px-3.5 text-xs font-bold border-slate-300 bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 gap-1"
                   >
                     <ChevronLeft className="h-4 w-4" /> Previous Question
                   </Button>
 
-                  <span className="text-[11px] font-semibold text-slate-400">
-                    Saved Answers: <strong className="text-emerald-400">{answeredProblemsCount}</strong> / {codingProblems.length}
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Saved Answers: <strong className="text-emerald-700">{answeredProblemsCount}</strong> / {codingProblems.length}
                   </span>
 
                   <div className="flex items-center gap-2">

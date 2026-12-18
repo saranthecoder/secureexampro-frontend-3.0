@@ -31,6 +31,8 @@ import { useInterviewVoiceRecorder } from "@/hooks/useInterviewVoiceRecorder";
 import { InterviewerAvatarPanel } from "@/components/interview/InterviewerAvatarPanel";
 import { VoiceResponseCapturePanel } from "@/components/interview/VoiceResponseCapturePanel";
 import { InterviewDetailedReportView } from "@/components/interview/InterviewDetailedReportView";
+import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
+import { useFullscreenTabGuard } from "@/hooks/useFullscreenTabGuard";
 import { interviewApi } from "@/services/interviewApi";
 import Swal from "sweetalert2";
 
@@ -104,6 +106,9 @@ export const InterviewSessionPage: React.FC = () => {
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const conversationEndRef = useRef<HTMLDivElement | null>(null);
+  const activeInterviewSecurityEnabled = Boolean(
+    session && conversationState !== "COMPLETED" && !session.terminated && session.status !== "terminated"
+  );
 
   const tts = useInterviewTtsPlayer({
     onPlaybackComplete: async () => {
@@ -150,7 +155,36 @@ export const InterviewSessionPage: React.FC = () => {
     },
   });
 
-    startRecordingRef.current = recorder.startRecording;
+  startRecordingRef.current = recorder.startRecording;
+
+  const interviewGuard = useFullscreenTabGuard({
+    enabled: activeInterviewSecurityEnabled,
+    requireFullscreen: true,
+    maxStrikes: 3,
+    graceSeconds: 5,
+    onStrike: (_type, _counts, _reason, isFinal) => {
+      tts.stop();
+      if (isFinal) {
+        recorder.stopRecording(true);
+      }
+    },
+    onTerminate: async (reason, counts) => {
+      tts.stop();
+      recorder.stopRecording(true);
+      await finishInterview("terminated", {
+        terminationReason: reason,
+        terminatedBy: "proctoring_guard",
+        tabSwitchCount: counts.tabSwitches,
+        fullScreenExitCount: counts.fullscreenExits,
+      });
+      await Swal.fire({
+        title: "Interview Terminated",
+        text: reason,
+        icon: "error",
+        confirmButtonColor: "#dc2626",
+      });
+    },
+  });
 
   const stopHardwareMicTest = () => {
     if (micTestTimerRef.current !== null) {
@@ -713,9 +747,10 @@ export const InterviewSessionPage: React.FC = () => {
                         </span>
                       )}
                       <Button
-                        onClick={() => {
+                        onClick={async () => {
                           tts.stop();
                           stopHardwareMicTest();
+                          await interviewGuard.requestFullscreen();
                           startOrResumeInterview(false);
                         }}
                         disabled={loading || (!eligibility.hasResumableSession && !allPreChecksPassed)}
@@ -793,14 +828,15 @@ export const InterviewSessionPage: React.FC = () => {
                     : "bg-emerald-500/20 text-emerald-300 border-emerald-400/30"
                 }
               >
-                {wasTerminated ? "TERMINATED BY ADMINISTRATOR" : "COMPLETED"}
+                {wasTerminated ? "TERMINATED" : "COMPLETED"}
               </Badge>
               <h1 className="text-2xl font-black mt-2">
                 {session.title} — {wasTerminated ? "Interview Terminated" : "Final Interview Report"}
               </h1>
               <p className="text-xs text-slate-400">
                 {wasTerminated
-                  ? session.terminationReason || "Your interview session was terminated by the administrator."
+                  ? session.terminationReason ||
+                    "Your interview session was terminated due to a security violation or administrator action."
                   : session.lastInterviewerMessage?.text}
               </p>
             </div>
@@ -1207,6 +1243,36 @@ export const InterviewSessionPage: React.FC = () => {
           </div>
         </div>
       </footer>
+
+      <ProctorReturnBlockerModal
+        open={interviewGuard.showBlocker || (activeInterviewSecurityEnabled && !interviewGuard.isFullscreen)}
+        title={
+          interviewGuard.showBlocker
+            ? interviewGuard.blockerTitle
+            : "Fullscreen Mode Required for AI Interview"
+        }
+        reason={
+          interviewGuard.showBlocker
+            ? interviewGuard.blockerReason
+            : "Please enter Fullscreen Mode to continue your AI technical interview. Exiting fullscreen or switching tabs up to 3 times or remaining away for 5 seconds will terminate the interview."
+        }
+        strikesUsed={interviewGuard.strikesUsed}
+        maxStrikes={interviewGuard.maxStrikes}
+        countdownSeconds={interviewGuard.showBlocker ? interviewGuard.countdownSeconds : null}
+        requireFullscreen={!interviewGuard.isFullscreen}
+        actionLabel={
+          interviewGuard.showBlocker && interviewGuard.countdownSeconds !== null
+            ? undefined
+            : "Re-enter Fullscreen & Continue"
+        }
+        onAction={() => {
+          if (interviewGuard.showBlocker) {
+            interviewGuard.handleReturnAction();
+          } else {
+            interviewGuard.requestFullscreen();
+          }
+        }}
+      />
     </div>
   );
 };

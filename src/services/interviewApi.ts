@@ -315,10 +315,19 @@ export const interviewApi = {
     return res.data;
   },
 
-  async finishSession(sessionId: string, reason = "completed"): Promise<InterviewSessionStatePayload> {
+  async finishSession(
+    sessionId: string,
+    reason = "completed",
+    meta?: {
+      terminationReason?: string;
+      terminatedBy?: string;
+      tabSwitchCount?: number;
+      fullScreenExitCount?: number;
+    }
+  ): Promise<InterviewSessionStatePayload> {
     const res = await axiosInstance.post(
       `/interview/candidate/sessions/${sessionId}/finish`,
-      { reason },
+      { reason, ...(meta || {}) },
       { headers: authHeaders(true) }
     );
     return res.data;

@@ -182,7 +182,7 @@ export const CodingQuestionBank: React.FC = () => {
   const [maxFullscreenExits, setMaxFullscreenExits] = useState(3);
   const [violationThreshold, setViolationThreshold] = useState(5);
   const [thresholdAction, setThresholdAction] = useState<"warn" | "flag_review" | "disable_attempts" | "auto_submit">(
-    "flag_review"
+    "disable_attempts"
   );
   const [keyboardEnabled, setKeyboardEnabled] = useState(true);
   const [blockCopyShortcut, setBlockCopyShortcut] = useState(true);
@@ -767,7 +767,7 @@ export const CodingQuestionBank: React.FC = () => {
       setMaxTabSwitches(Number(s.maxTabSwitches ?? 3));
       setMaxFullscreenExits(Number(s.maxFullscreenExits ?? 3));
       setViolationThreshold(Number(s.violationThreshold ?? 5));
-      setThresholdAction(s.thresholdAction || "flag_review");
+      setThresholdAction(s.thresholdAction || "disable_attempts");
       setKeyboardEnabled(s.keyboardRestrictions?.enabled ?? true);
       setBlockCopyShortcut(s.keyboardRestrictions?.blockCopyShortcut ?? true);
       setBlockPasteShortcut(s.keyboardRestrictions?.blockPasteShortcut ?? true);
@@ -1911,7 +1911,7 @@ export const CodingQuestionBank: React.FC = () => {
                         >
                           <option value="warn">Issue Warning Only</option>
                           <option value="flag_review">Flag for Administrator Review</option>
-                          <option value="disable_attempts">Disable Further Attempts</option>
+                          <option value="disable_attempts">Terminate Directly &amp; Disable Attempts</option>
                           <option value="auto_submit">Automatically Submit Exam</option>
                         </select>
                       </div>
