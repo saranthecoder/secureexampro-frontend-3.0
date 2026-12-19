@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from "react";
-import { Camera, Monitor, Radio, Wifi, WifiOff, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Camera, Monitor, Radio, RefreshCw, Wifi, WifiOff, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SmoothSnapshotImg } from "@/components/proctor/LiveProctorGridPanel";
 import { LiveFeedTarget, LiveRtcStatus, ProctorSnapshotItem } from "@/hooks/useAdminProctorMonitor";
 
 interface LiveProctorViewerModalProps {
@@ -12,6 +13,7 @@ interface LiveProctorViewerModalProps {
   cameraStream: MediaStream | null;
   fallbackSnapshot: ProctorSnapshotItem | null;
   onClose: () => void;
+  onRetry?: () => void;
 }
 
 export const LiveProctorViewerModal: React.FC<LiveProctorViewerModalProps> = ({
@@ -22,11 +24,15 @@ export const LiveProctorViewerModal: React.FC<LiveProctorViewerModalProps> = ({
   cameraStream,
   fallbackSnapshot,
   onClose,
+  onRetry,
 }) => {
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [screenVideoPlaying, setScreenVideoPlaying] = useState(false);
+  const [cameraVideoPlaying, setCameraVideoPlaying] = useState(false);
 
   useEffect(() => {
+    setScreenVideoPlaying(false);
     if (screenVideoRef.current) {
       screenVideoRef.current.srcObject = screenStream || null;
       if (screenStream) {
@@ -36,6 +42,7 @@ export const LiveProctorViewerModal: React.FC<LiveProctorViewerModalProps> = ({
   }, [screenStream]);
 
   useEffect(() => {
+    setCameraVideoPlaying(false);
     if (cameraVideoRef.current) {
       cameraVideoRef.current.srcObject = cameraStream || null;
       if (cameraStream) {
@@ -84,15 +91,28 @@ export const LiveProctorViewerModal: React.FC<LiveProctorViewerModalProps> = ({
             </div>
           </div>
 
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={onClose}
-            className="text-slate-300 hover:text-white hover:bg-slate-800 gap-1"
-          >
-            <X className="h-4 w-4" /> Close Feed
-          </Button>
+          <div className="flex items-center gap-2">
+            {onRetry && (status === "failed" || status === "unavailable") && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={onRetry}
+                className="border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 gap-1.5 text-xs"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Retry P2P
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={onClose}
+              className="text-slate-300 hover:text-white hover:bg-slate-800 gap-1"
+            >
+              <X className="h-4 w-4" /> Close Feed
+            </Button>
+          </div>
         </div>
 
         {error && (
@@ -111,25 +131,35 @@ export const LiveProctorViewerModal: React.FC<LiveProctorViewerModalProps> = ({
                 Live Entire Screen Feed
               </span>
               <span className="text-[10px] font-mono text-slate-500">
-                {screenStream ? "Direct P2P Video" : fallbackSnapshot?.screenThumb ? "5s RAM Snapshot" : "Awaiting Stream"}
+                {screenVideoPlaying
+                  ? "Direct P2P Video"
+                  : fallbackSnapshot?.screenThumb
+                    ? "Live RAM Snapshot"
+                    : "Awaiting Stream"}
               </span>
             </div>
-            <div className="aspect-video bg-black flex items-center justify-center relative">
-              {screenStream ? (
+            <div className="aspect-video bg-black flex items-center justify-center relative overflow-hidden">
+              {fallbackSnapshot?.screenThumb && !screenVideoPlaying && (
+                <SmoothSnapshotImg
+                  src={fallbackSnapshot.screenThumb}
+                  alt="Candidate screen snapshot"
+                  className="absolute inset-0 w-full h-full object-contain"
+                />
+              )}
+              {screenStream && (
                 <video
                   ref={screenVideoRef}
                   autoPlay
                   playsInline
                   muted
-                  className="w-full h-full object-contain"
+                  onPlaying={() => setScreenVideoPlaying(true)}
+                  onLoadedData={() => setScreenVideoPlaying(true)}
+                  className={`w-full h-full object-contain relative z-10 transition-opacity duration-200 ${
+                    screenVideoPlaying ? "opacity-100" : "opacity-0"
+                  }`}
                 />
-              ) : fallbackSnapshot?.screenThumb ? (
-                <img
-                  src={fallbackSnapshot.screenThumb}
-                  alt="Candidate screen snapshot"
-                  className="w-full h-full object-contain"
-                />
-              ) : (
+              )}
+              {!fallbackSnapshot?.screenThumb && !screenVideoPlaying && (
                 <div className="text-xs text-slate-500">Waiting for candidate screen stream...</div>
               )}
             </div>
@@ -143,25 +173,35 @@ export const LiveProctorViewerModal: React.FC<LiveProctorViewerModalProps> = ({
                 Live Camera Feed
               </span>
               <span className="text-[10px] font-mono text-slate-500">
-                {cameraStream ? "Direct P2P Video" : fallbackSnapshot?.cameraThumb ? "5s RAM Snapshot" : "No Camera"}
+                {cameraVideoPlaying
+                  ? "Direct P2P Video"
+                  : fallbackSnapshot?.cameraThumb
+                    ? "Live RAM Snapshot"
+                    : "No Camera"}
               </span>
             </div>
-            <div className="aspect-[4/3] bg-black flex items-center justify-center relative">
-              {cameraStream ? (
+            <div className="aspect-[4/3] bg-black flex items-center justify-center relative overflow-hidden">
+              {fallbackSnapshot?.cameraThumb && !cameraVideoPlaying && (
+                <SmoothSnapshotImg
+                  src={fallbackSnapshot.cameraThumb}
+                  alt="Candidate camera snapshot"
+                  className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                />
+              )}
+              {cameraStream && (
                 <video
                   ref={cameraVideoRef}
                   autoPlay
                   playsInline
                   muted
-                  className="w-full h-full object-cover scale-x-[-1]"
+                  onPlaying={() => setCameraVideoPlaying(true)}
+                  onLoadedData={() => setCameraVideoPlaying(true)}
+                  className={`w-full h-full object-cover scale-x-[-1] relative z-10 transition-opacity duration-200 ${
+                    cameraVideoPlaying ? "opacity-100" : "opacity-0"
+                  }`}
                 />
-              ) : fallbackSnapshot?.cameraThumb ? (
-                <img
-                  src={fallbackSnapshot.cameraThumb}
-                  alt="Candidate camera snapshot"
-                  className="w-full h-full object-cover scale-x-[-1]"
-                />
-              ) : (
+              )}
+              {!fallbackSnapshot?.cameraThumb && !cameraVideoPlaying && (
                 <div className="text-xs text-slate-500 text-center px-4">
                   Camera feed unavailable or disabled on candidate device.
                 </div>

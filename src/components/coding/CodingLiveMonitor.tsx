@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   RefreshCw,
@@ -60,6 +60,7 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
   const [inspectingCandidate, setInspectingCandidate] = useState<CodingLiveMonitorCandidate | null>(null);
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
   const [bulkUpdating, setBulkUpdating] = useState(false);
+  const fetchReqIdRef = useRef(0);
 
   const codingClassroomOverride = useClassroomExamOverride(snapshot?.exam?.examCode);
   const proctorMonitor = useAdminProctorMonitor(
@@ -73,32 +74,43 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
     }
   }, [exams, initialExamId, selectedExamId]);
 
-  const fetchMonitor = useCallback(async () => {
-    if (!selectedExamId) return;
-    setLoading(true);
-    try {
-      const data = await codingApi.getLiveExamMonitor(selectedExamId);
-      setSnapshot(data);
-      const validActiveSet = new Set(
-        (data?.candidates || [])
-          .filter((c) => c.status === "in_progress" && c.attemptId)
-          .map((c) => String(c.attemptId))
-      );
-      setSelectedAttemptIds((prev) => prev.filter((id) => validActiveSet.has(id)));
-    } catch (err: any) {
-      console.error("Live monitor fetch error:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedExamId]);
+  const fetchMonitor = useCallback(
+    async (silent = false) => {
+      if (!selectedExamId) return;
+      const reqId = ++fetchReqIdRef.current;
+      if (!silent) setLoading(true);
+      try {
+        const data = await codingApi.getLiveExamMonitor(selectedExamId);
+        if (reqId !== fetchReqIdRef.current) return;
+        setSnapshot(data);
+        const validActiveSet = new Set(
+          (data?.candidates || [])
+            .filter((c) => c.status === "in_progress" && c.attemptId)
+            .map((c) => String(c.attemptId))
+        );
+        setSelectedAttemptIds((prev) => prev.filter((id) => validActiveSet.has(id)));
+      } catch (err: any) {
+        if (reqId === fetchReqIdRef.current) {
+          console.error("Live monitor fetch error:", err);
+        }
+      } finally {
+        if (!silent && reqId === fetchReqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [selectedExamId]
+  );
 
   useEffect(() => {
-    fetchMonitor();
+    void fetchMonitor(false);
   }, [fetchMonitor]);
 
   useEffect(() => {
     if (!autoRefresh || !selectedExamId) return;
-    const id = setInterval(fetchMonitor, 5000);
+    const id = setInterval(() => {
+      void fetchMonitor(true);
+    }, 5000);
     return () => clearInterval(id);
   }, [autoRefresh, selectedExamId, fetchMonitor]);
 
@@ -141,7 +153,7 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
           );
         }
       }
-      await fetchMonitor();
+      await fetchMonitor(true);
       if (action === "allow_reattempt") {
         Swal.fire({
           title: "Reattempt Granted",
@@ -158,13 +170,21 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
     }
   };
 
-  const activeCandidates = (snapshot?.candidates || []).filter(
-    (c) => c.status === "in_progress" && Boolean(c.attemptId)
+  const activeCandidates = useMemo(
+    () =>
+      (snapshot?.candidates || []).filter(
+        (c) => c.status === "in_progress" && Boolean(c.attemptId)
+      ),
+    [snapshot?.candidates]
   );
-  const activeAttemptIds = activeCandidates.map((c) => String(c.attemptId));
-  const pendingLockAttemptIds = activeCandidates
-    .filter((c) => !c.submitUnlocked)
-    .map((c) => String(c.attemptId));
+  const activeAttemptIds = useMemo(
+    () => activeCandidates.map((c) => String(c.attemptId)),
+    [activeCandidates]
+  );
+  const pendingLockAttemptIds = useMemo(
+    () => activeCandidates.filter((c) => !c.submitUnlocked).map((c) => String(c.attemptId)),
+    [activeCandidates]
+  );
   const allActiveSelected =
     activeAttemptIds.length > 0 && activeAttemptIds.every((id) => selectedAttemptIds.includes(id));
 
@@ -190,7 +210,7 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
         attemptIds: selectedAttemptIds,
         action,
       });
-      await fetchMonitor();
+      await fetchMonitor(true);
       setSelectedAttemptIds([]);
       Swal.fire({
         title: action === "unlock_submit" ? "Bulk Submit Activated" : "Bulk Submit Locked",
@@ -275,7 +295,7 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
           <Button
             type="button"
             size="sm"
-            onClick={fetchMonitor}
+            onClick={() => void fetchMonitor(false)}
             disabled={loading}
             className="h-8 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold gap-1.5"
           >
@@ -751,6 +771,7 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
             : null
         }
         onClose={proctorMonitor.closeLiveFeed}
+        onRetry={proctorMonitor.retryLiveFeed}
       />
     </div>
   );

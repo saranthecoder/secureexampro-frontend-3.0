@@ -31,6 +31,47 @@ interface Props {
   onSaved: () => void;
 }
 
+const QuestionMarksInput: React.FC<{
+  value: number;
+  label: string;
+  onCommit: (nextVal: number) => void;
+}> = ({ value, label, onCommit }) => {
+  const [text, setText] = useState(String(value));
+  useEffect(() => {
+    setText(String(value));
+  }, [value]);
+
+  const commit = (raw: string) => {
+    const parsed = Math.round(Number(raw));
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 1000) {
+      onCommit(parsed);
+      setText(String(parsed));
+    } else {
+      setText(String(value));
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      min={1}
+      max={1000}
+      value={text}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        setText(nextRaw);
+        const parsed = Math.round(Number(nextRaw));
+        if (nextRaw !== "" && Number.isFinite(parsed) && parsed >= 1 && parsed <= 1000) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => commit(text)}
+      aria-label={label}
+      className="w-12 h-4 text-[11px] font-extrabold text-center text-slate-900 bg-transparent focus:outline-none"
+    />
+  );
+};
+
 export const InterviewTemplateModal: React.FC<Props> = ({
   open,
   onOpenChange,
@@ -68,6 +109,7 @@ export const InterviewTemplateModal: React.FC<Props> = ({
   const [sequenceItems, setSequenceItems] = useState<InterviewSequenceItem[]>([]);
   const [bankFilterCategory, setBankFilterCategory] = useState("ALL");
   const [bankFilterGroup, setBankFilterGroup] = useState("ALL");
+  const [uniformMarksInput, setUniformMarksInput] = useState("10");
 
   useEffect(() => {
     if (!open) return;
@@ -121,12 +163,45 @@ export const InterviewTemplateModal: React.FC<Props> = ({
     }
     setBankFilterCategory("ALL");
     setBankFilterGroup("ALL");
+    setUniformMarksInput("10");
   }, [open, editingTemplate, categories]);
 
   const questionMap = useMemo(
     () => new Map(questionsBank.map((q) => [q._id, q])),
     [questionsBank]
   );
+
+  const getItemMarks = (item: InterviewSequenceItem) => {
+    const q = questionMap.get(item.questionId) || item.question;
+    return Number(item.marksOverride ?? q?.maxMarks ?? 10);
+  };
+
+  const sequenceMarksSum = useMemo(
+    () => sequenceItems.reduce((acc, item) => acc + getItemMarks(item), 0),
+    [sequenceItems, questionMap]
+  );
+
+  const applyTotalsForSequence = (nextSeq: InterviewSequenceItem[]) => {
+    if (nextSeq.length === 0) return;
+    const sum = nextSeq.reduce((acc, item) => acc + getItemMarks(item), 0);
+    const prevRatio = totalMarks > 0 ? passingMarks / totalMarks : 0.5;
+    const clampedRatio = Math.min(1, Math.max(0, Number.isFinite(prevRatio) ? prevRatio : 0.5));
+    setNumberOfQuestions(nextSeq.length);
+    setTotalMarks(sum);
+    setPassingMarks(Math.min(sum, Math.round(sum * clampedRatio)));
+  };
+
+  const distributeTotalAcrossSequence = (targetTotal: number, seq: InterviewSequenceItem[] = sequenceItems) => {
+    if (seq.length === 0) return seq;
+    const safeTotal = Math.max(seq.length, Math.round(Number(targetTotal) || seq.length));
+    const base = Math.floor(safeTotal / seq.length);
+    const remainder = safeTotal % seq.length;
+    return seq.map((item, idx) => ({
+      ...item,
+      order: idx + 1,
+      marksOverride: base + (idx < remainder ? 1 : 0),
+    }));
+  };
 
   const availableGroups = useMemo(() => {
     const set = new Set<string>();
@@ -147,16 +222,55 @@ export const InterviewTemplateModal: React.FC<Props> = ({
 
   const addQuestionToSequence = (q: InterviewQuestionItem) => {
     if (sequenceItems.some((item) => item.questionId === q._id)) return;
-    setSequenceItems((prev) => [
-      ...prev,
+    const next = [
+      ...sequenceItems,
       {
         questionId: q._id,
-        order: prev.length + 1,
+        order: sequenceItems.length + 1,
         groupName: q.groupTag || "Core",
         enableFollowUp: Boolean(q.followUpQuestion?.enabled),
-        marksOverride: null,
+        marksOverride: Number(q.maxMarks || 10),
       },
-    ]);
+    ];
+    setSequenceItems(next);
+    applyTotalsForSequence(next);
+  };
+
+  const removeItemFromSequence = (idx: number) => {
+    const next = sequenceItems
+      .filter((_, i) => i !== idx)
+      .map((it, i) => ({ ...it, order: i + 1 }));
+    setSequenceItems(next);
+    if (next.length > 0) {
+      applyTotalsForSequence(next);
+    }
+  };
+
+  const updateItemMarks = (idx: number, parsed: number) => {
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    const clamped = Math.min(1000, Math.round(parsed));
+    const next = sequenceItems.map((item, i) =>
+      i === idx ? { ...item, marksOverride: clamped } : item
+    );
+    setSequenceItems(next);
+    applyTotalsForSequence(next);
+  };
+
+  const applyUniformMarksToAll = () => {
+    if (sequenceItems.length === 0) return;
+    const parsed = Number(uniformMarksInput);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1000) {
+      Swal.fire("Invalid Marks", "Enter a mark value between 1 and 1000 per question.", "warning");
+      return;
+    }
+    const val = Math.round(parsed);
+    const next = sequenceItems.map((item, i) => ({
+      ...item,
+      order: i + 1,
+      marksOverride: val,
+    }));
+    setSequenceItems(next);
+    applyTotalsForSequence(next);
   };
 
   const moveItem = (idx: number, dir: -1 | 1) => {
@@ -169,19 +283,78 @@ export const InterviewTemplateModal: React.FC<Props> = ({
 
   const syncTotalsFromSequence = () => {
     if (sequenceItems.length === 0) return;
-    const sum = sequenceItems.reduce((acc, item) => {
-      const q = questionMap.get(item.questionId);
-      return acc + Number(item.marksOverride ?? q?.maxMarks ?? 10);
-    }, 0);
-    setNumberOfQuestions(sequenceItems.length);
-    setTotalMarks(sum);
-    if (passingMarks > sum) setPassingMarks(Math.ceil(sum * 0.5));
+    applyTotalsForSequence(sequenceItems);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passingMarks > totalMarks) {
-      Swal.fire("Validation Error", "Passing marks cannot exceed Total marks.", "warning");
+    let finalTotalMarks = Number(totalMarks);
+    let finalPassingMarks = Number(passingMarks);
+    let finalSequence = sequenceItems.map((item, idx) => ({
+      questionId: item.questionId,
+      order: idx + 1,
+      groupName: item.groupName || "Core",
+      enableFollowUp: Boolean(item.enableFollowUp),
+      marksOverride: getItemMarks(item),
+    }));
+
+    if (finalSequence.length > 0 && sequenceMarksSum !== finalTotalMarks) {
+      const choice = await Swal.fire({
+        title: "Align Question Marks & Total Marks?",
+        html: `
+          <div style="text-align:left;font-size:13px;line-height:1.5;color:#334155;">
+            <p style="margin-bottom:8px;">
+              Your selected questions sum to <strong>${sequenceMarksSum} Marks</strong>, while <strong>Total Marks</strong> is set to <strong>${finalTotalMarks} Marks</strong>.
+            </p>
+            <p>Choose which value should be applied so scores and question weights match accurately:</p>
+          </div>
+        `,
+        icon: "question",
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: `Use Sequence Sum (${sequenceMarksSum} Marks)`,
+        denyButtonText: `Split ${finalTotalMarks}m Across ${finalSequence.length} Qs`,
+        cancelButtonText: "Cancel",
+        confirmButtonColor: "#4f46e5",
+        denyButtonColor: "#059669",
+      });
+
+      if (choice.isConfirmed) {
+        finalTotalMarks = sequenceMarksSum;
+        if (finalPassingMarks > finalTotalMarks) {
+          finalPassingMarks = Math.ceil(finalTotalMarks * 0.5);
+        }
+        setTotalMarks(finalTotalMarks);
+        setPassingMarks(finalPassingMarks);
+      } else if (choice.isDenied) {
+        if (finalTotalMarks < finalSequence.length) {
+          Swal.fire(
+            "Total Marks Too Small",
+            `Minimum 1 mark is required per question (${finalSequence.length} questions need at least ${finalSequence.length} total marks).`,
+            "warning"
+          );
+          return;
+        }
+        const distributed = distributeTotalAcrossSequence(finalTotalMarks, sequenceItems);
+        setSequenceItems(distributed);
+        finalSequence = distributed.map((item, idx) => ({
+          questionId: item.questionId,
+          order: idx + 1,
+          groupName: item.groupName || "Core",
+          enableFollowUp: Boolean(item.enableFollowUp),
+          marksOverride: getItemMarks(item),
+        }));
+      } else {
+        return;
+      }
+    }
+
+    if (!Number.isFinite(finalTotalMarks) || finalTotalMarks < 1) {
+      Swal.fire("Validation Error", "Total Marks must be at least 1.", "warning");
+      return;
+    }
+    if (!Number.isFinite(finalPassingMarks) || finalPassingMarks < 0 || finalPassingMarks > finalTotalMarks) {
+      Swal.fire("Validation Error", "Passing marks must be between 0 and Total marks.", "warning");
       return;
     }
 
@@ -195,8 +368,8 @@ export const InterviewTemplateModal: React.FC<Props> = ({
       difficultyLevel,
       allowedLanguage: allowedLanguage.trim() || "English",
       allowedLanguages: [allowedLanguage.trim() || "English"],
-      totalMarks: Number(totalMarks),
-      passingMarks: Number(passingMarks),
+      totalMarks: finalTotalMarks,
+      passingMarks: finalPassingMarks,
       sequenceMode,
       allowFollowUpQuestions,
       allowQuestionSkip,
@@ -205,13 +378,7 @@ export const InterviewTemplateModal: React.FC<Props> = ({
       audioRetentionPolicy,
       instructions: instructions.trim(),
       status,
-      questionSequence: sequenceItems.map((item, idx) => ({
-        questionId: item.questionId,
-        order: idx + 1,
-        groupName: item.groupName || "Core",
-        enableFollowUp: Boolean(item.enableFollowUp),
-        marksOverride: item.marksOverride ?? null,
-      })),
+      questionSequence: finalSequence,
     };
 
     setSaving(true);
@@ -380,9 +547,13 @@ export const InterviewTemplateModal: React.FC<Props> = ({
                 <Input
                   type="number"
                   min={1}
+                  max={5000}
                   value={totalMarks}
-                  onChange={(e) => setTotalMarks(Number(e.target.value))}
-                  className="bg-white text-xs h-9"
+                  onChange={(e) => {
+                    const nextVal = e.target.value === "" ? 0 : Number(e.target.value);
+                    setTotalMarks(nextVal);
+                  }}
+                  className="bg-white text-xs h-9 font-bold"
                 />
               </div>
               <div className="space-y-1">
@@ -390,12 +561,51 @@ export const InterviewTemplateModal: React.FC<Props> = ({
                 <Input
                   type="number"
                   min={0}
+                  max={5000}
                   value={passingMarks}
-                  onChange={(e) => setPassingMarks(Number(e.target.value))}
-                  className="bg-white text-xs h-9"
+                  onChange={(e) => {
+                    const nextVal = e.target.value === "" ? 0 : Number(e.target.value);
+                    setPassingMarks(nextVal);
+                  }}
+                  className="bg-white text-xs h-9 font-bold"
                 />
               </div>
             </div>
+
+            {sequenceItems.length > 0 && sequenceMarksSum !== totalMarks && (
+              <div className="px-3 py-2 rounded-lg border border-amber-200 bg-amber-50 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-amber-900 font-semibold">
+                  Selected questions sum to <strong>{sequenceMarksSum} Marks</strong>, while Total Marks is{" "}
+                  <strong>{totalMarks} Marks</strong>.
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={syncTotalsFromSequence}
+                    className="h-6 px-2 text-[10px] font-bold bg-white border-amber-300 text-amber-900"
+                  >
+                    Use Sequence Sum ({sequenceMarksSum}m)
+                  </Button>
+                  {totalMarks >= sequenceItems.length && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const distributed = distributeTotalAcrossSequence(totalMarks);
+                        setSequenceItems(distributed);
+                        setNumberOfQuestions(distributed.length);
+                      }}
+                      className="h-6 px-2 text-[10px] font-bold bg-white border-emerald-300 text-emerald-800"
+                    >
+                      Split {totalMarks}m Across {sequenceItems.length} Qs
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
               <div className="space-y-1">
@@ -470,22 +680,43 @@ export const InterviewTemplateModal: React.FC<Props> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-black uppercase tracking-wider text-indigo-950">
-                  Question Sequence Builder ({sequenceItems.length} Selected)
+                  Question Sequence Builder ({sequenceItems.length} Selected • {sequenceMarksSum} Marks)
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  Select questions from the bank and arrange their exact interview order.
+                  Select questions from the bank, arrange order, and edit marks per question or apply uniform marks.
                 </p>
               </div>
               {sequenceItems.length > 0 && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={syncTotalsFromSequence}
-                  className="h-7 text-[11px] font-bold bg-white border-indigo-200 text-indigo-700"
-                >
-                  Sync Count &amp; Total Marks from Sequence
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="inline-flex items-center gap-1 bg-white border border-indigo-200 rounded-md px-1.5 py-0.5">
+                    <span className="text-[10px] font-bold text-slate-600">Set all Qs:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={uniformMarksInput}
+                      onChange={(e) => setUniformMarksInput(e.target.value)}
+                      className="w-12 h-6 px-1 text-[11px] font-bold text-center border border-slate-200 rounded bg-slate-50"
+                      aria-label="Uniform marks per question"
+                    />
+                    <button
+                      type="button"
+                      onClick={applyUniformMarksToAll}
+                      className="h-6 px-2 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={syncTotalsFromSequence}
+                    className="h-7 text-[11px] font-bold bg-white border-indigo-200 text-indigo-700"
+                  >
+                    Sync Total Marks ({sequenceMarksSum}m)
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -567,6 +798,7 @@ export const InterviewTemplateModal: React.FC<Props> = ({
                   ) : (
                     sequenceItems.map((item, idx) => {
                       const q = questionMap.get(item.questionId) || item.question;
+                      const currentMarks = getItemMarks(item);
                       return (
                         <div
                           key={item.questionId}
@@ -580,15 +812,23 @@ export const InterviewTemplateModal: React.FC<Props> = ({
                               <div className="font-bold text-slate-900 truncate">
                                 {q?.title || item.questionId}
                               </div>
-                              <div className="text-[10px] text-slate-500 flex items-center gap-2">
-                                <span>{q?.maxMarks || 10}m</span>
+                              <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-2 mt-0.5">
+                                <label className="inline-flex items-center gap-1 font-bold text-indigo-800 bg-white border border-indigo-200 rounded px-1.5 py-0.5">
+                                  <span>Marks:</span>
+                                  <QuestionMarksInput
+                                    value={currentMarks}
+                                    label={`Marks for question ${idx + 1}`}
+                                    onCommit={(val) => updateItemMarks(idx, val)}
+                                  />
+                                </label>
                                 <label className="flex items-center gap-1 cursor-pointer">
                                   <input
                                     type="checkbox"
                                     checked={Boolean(item.enableFollowUp)}
                                     onChange={(e) => {
-                                      const next = [...sequenceItems];
-                                      next[idx].enableFollowUp = e.target.checked;
+                                      const next = sequenceItems.map((it, i) =>
+                                        i === idx ? { ...it, enableFollowUp: e.target.checked } : it
+                                      );
                                       setSequenceItems(next);
                                     }}
                                   />
@@ -616,13 +856,7 @@ export const InterviewTemplateModal: React.FC<Props> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() =>
-                                setSequenceItems((prev) =>
-                                  prev
-                                    .filter((_, i) => i !== idx)
-                                    .map((it, i) => ({ ...it, order: i + 1 }))
-                                )
-                              }
+                              onClick={() => removeItemFromSequence(idx)}
                               className="p-1 text-red-500 hover:text-red-700"
                             >
                               <Trash2 className="h-3.5 w-3.5" />

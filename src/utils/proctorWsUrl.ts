@@ -19,6 +19,8 @@ export function getRtcIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun2.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" },
   ];
   const turnUrl = (import.meta as any).env?.VITE_TURN_URL;
   if (turnUrl) {

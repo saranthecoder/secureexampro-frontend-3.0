@@ -250,6 +250,34 @@ export const InterviewManagementHub: React.FC = () => {
     }
   };
 
+  const handleQuickEditQuestionMarks = async (q: InterviewQuestionItem) => {
+    const result = await Swal.fire({
+      title: "Set Question Marks",
+      text: q.title,
+      input: "number",
+      inputValue: String(q.maxMarks || 10),
+      inputAttributes: { min: "1", max: "1000", step: "1" },
+      showCancelButton: true,
+      confirmButtonText: "Save Marks",
+      confirmButtonColor: "#059669",
+      inputValidator: (value) => {
+        const num = Math.round(Number(value));
+        if (!value || !Number.isFinite(num) || num < 1 || num > 1000) {
+          return "Enter valid marks between 1 and 1000.";
+        }
+        return null;
+      },
+    });
+    if (!result.isConfirmed) return;
+    const nextMarks = Math.round(Number(result.value));
+    try {
+      await interviewApi.updateQuestion(q._id, { maxMarks: nextMarks });
+      await loadAll();
+    } catch (err: any) {
+      Swal.fire("Error", err?.response?.data?.message || "Could not update question marks.", "error");
+    }
+  };
+
   const handleDeleteQuestion = async (q: InterviewQuestionItem) => {
     const confirm = await Swal.fire({
       title: "Delete Interview Question?",
@@ -978,9 +1006,14 @@ export const InterviewManagementHub: React.FC = () => {
                         <Badge className="bg-slate-100 text-slate-700 border-slate-200 text-[10px]">
                           {q.difficulty}
                         </Badge>
-                        <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">
-                          {q.maxMarks} Marks
-                        </Badge>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickEditQuestionMarks(q)}
+                          title="Click to edit default marks for this question"
+                          className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 transition cursor-pointer"
+                        >
+                          {q.maxMarks} Marks <Pencil className="h-2.5 w-2.5" />
+                        </button>
                         {q.followUpQuestion?.enabled && (
                           <Badge className="bg-cyan-50 text-cyan-800 border-cyan-200 text-[10px]">
                             Follow-up Configured

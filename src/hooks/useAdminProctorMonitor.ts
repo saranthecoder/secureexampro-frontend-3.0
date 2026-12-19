@@ -43,6 +43,8 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
   const liveTargetRef = useRef<LiveFeedTarget | null>(null);
   const scopeRef = useRef(normalizedScope);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const registeredAdminRef = useRef(false);
   const pendingUpdatesRef = useRef<Record<string, ProctorSnapshotItem>>({});
   const pendingRemovesRef = useRef<Set<string>>(new Set());
@@ -94,6 +96,11 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
   }, []);
 
   const cleanupPeer = useCallback(() => {
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+    pendingIceRef.current = [];
     if (pcRef.current) {
       try {
         pcRef.current.close();
@@ -155,6 +162,17 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
             studentEmail: cleanTarget.studentEmail,
           })
         );
+        // Never hang indefinitely on "Connecting Live Stream..." if NAT/firewall blocks direct P2P
+        connectTimeoutRef.current = setTimeout(() => {
+          if (pcRef.current?.connectionState === "connected") return;
+          setLiveStatus((prev) => {
+            if (prev === "connected") return prev;
+            setLiveError(
+              "Direct P2P stream timed out (candidate network/firewall may block direct WebRTC). Showing live snapshots."
+            );
+            return "failed";
+          });
+        }, 10000);
       } else {
         setLiveStatus("unavailable");
         setLiveError("Live signaling channel is reconnecting. Showing latest grid snapshots.");
@@ -162,6 +180,12 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
     },
     [cleanupPeer]
   );
+
+  const retryLiveFeed = useCallback(() => {
+    if (liveTargetRef.current) {
+      openLiveFeed(liveTargetRef.current);
+    }
+  }, [openLiveFeed]);
 
   // Switch watched examCode scope without dropping WebSocket
   useEffect(() => {
@@ -212,7 +236,7 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (disposed) {
+        if (disposed || wsRef.current !== ws) {
           ws.close();
           return;
         }
@@ -227,6 +251,7 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
       };
 
       ws.onmessage = async (event) => {
+        if (disposed || wsRef.current !== ws) return;
         let msg: any;
         try {
           msg = JSON.parse(String(event.data || ""));
@@ -245,13 +270,21 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
 
         if (msg.type === "grid_snapshot_batch" && Array.isArray(msg.snapshots)) {
           clearPendingBatch();
-          const next: Record<string, ProctorSnapshotItem> = {};
-          for (const item of msg.snapshots) {
-            if (item?.streamKey) {
-              next[item.streamKey] = item;
+          setSnapshotsMap((prev) => {
+            const next: Record<string, ProctorSnapshotItem> = {};
+            for (const item of msg.snapshots) {
+              if (item?.streamKey) {
+                const prevItem = prev[item.streamKey];
+                next[item.streamKey] = {
+                  ...item,
+                  screenThumb: item.screenThumb ?? prevItem?.screenThumb ?? null,
+                  cameraThumb: item.cameraThumb ?? prevItem?.cameraThumb ?? null,
+                  alerts: Array.isArray(item.alerts) ? item.alerts : prevItem?.alerts || [],
+                };
+              }
             }
-          }
-          setSnapshotsMap(next);
+            return next;
+          });
           return;
         }
 
@@ -324,6 +357,10 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
               else setLiveCameraStream(stream);
               fallbackIndex += 1;
             }
+            if (connectTimeoutRef.current) {
+              clearTimeout(connectTimeoutRef.current);
+              connectTimeoutRef.current = null;
+            }
           };
 
           pc.onicecandidate = (ev) => {
@@ -339,10 +376,27 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
             }
           };
 
+          const markConnected = () => {
+            if (connectTimeoutRef.current) {
+              clearTimeout(connectTimeoutRef.current);
+              connectTimeoutRef.current = null;
+            }
+            setLiveStatus("connected");
+            setLiveError(null);
+          };
+
+          pc.oniceconnectionstatechange = () => {
+            if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+              markConnected();
+            } else if (pc.iceConnectionState === "failed") {
+              setLiveStatus("failed");
+              setLiveError("Direct P2P WebRTC connection blocked by NAT/firewall — showing live snapshots.");
+            }
+          };
+
           pc.onconnectionstatechange = () => {
             if (pc.connectionState === "connected") {
-              setLiveStatus("connected");
-              setLiveError(null);
+              markConnected();
             } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
               setLiveStatus("failed");
               setLiveError("Direct P2P WebRTC connection interrupted — showing live snapshots.");
@@ -350,6 +404,14 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
           };
 
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          // Flush any ICE candidates that arrived before remoteDescription was applied
+          while (pendingIceRef.current.length > 0) {
+            const queued = pendingIceRef.current.shift();
+            if (queued) {
+              await pc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
+            }
+          }
+
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
 
@@ -366,15 +428,27 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
           return;
         }
 
-        if (msg.type === "rtc_ice" && msg.candidate && pcRef.current && liveTargetRef.current) {
+        if (msg.type === "rtc_ice" && msg.candidate && liveTargetRef.current) {
           const expectedKey = `${liveTargetRef.current.examCode}:${liveTargetRef.current.studentEmail}`;
           if (msg.streamKey === expectedKey) {
-            await pcRef.current.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+            if (pcRef.current && pcRef.current.remoteDescription) {
+              await pcRef.current.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+            } else {
+              pendingIceRef.current.push(msg.candidate);
+            }
           }
         }
       };
 
+      ws.onerror = () => {
+        if (wsRef.current !== ws) return;
+        try {
+          ws.close();
+        } catch {}
+      };
+
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
         setWsConnected(false);
         registeredAdminRef.current = false;
         if (!disposed) {
@@ -437,5 +511,6 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
     liveCameraStream,
     openLiveFeed,
     closeLiveFeed,
+    retryLiveFeed,
   };
 }

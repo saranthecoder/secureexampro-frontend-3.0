@@ -12,6 +12,7 @@ import CodingQuestionBank from "@/components/coding/CodingQuestionBank";
 import CodingAdminReports from "@/components/coding/CodingAdminReports";
 import InterviewManagementHub from "@/components/interview/InterviewManagementHub";
 import InterviewAnalyticsDashboard from "@/components/interview/InterviewAnalyticsDashboard";
+import { AdminInterviewQueuePanel } from "@/components/interview/AdminInterviewQueuePanel";
 import StudentExamSimulatorTab from "@/components/StudentExamSimulatorTab";
 import { PaperCodeSetsBuilder, PaperCodeSet } from "@/components/PaperCodeSetsBuilder";
 import { codingApi, getCodingToken } from "@/services/codingApi";
@@ -113,6 +114,7 @@ const ADMIN_TAB_KEYS = [
   "paper_code",
   "interviews",
   "interview_analytics",
+  "interview_queue",
   "monitoring",
   "notepad_monitoring",
   "coding_bank",
@@ -2192,12 +2194,15 @@ const AdminDashboard = () => {
     fetchExams();
   }, []);
 
+  const fetchUpdatesReqSeqRef = useRef(0);
+
   // 📌 TELEMETRY & RESULTS POLLING HOOK
   const fetchUpdates = useCallback(async () => {
     if (!monitorExam) {
       setActiveCandidates({});
       return;
     }
+    const reqSeq = ++fetchUpdatesReqSeqRef.current;
 
     try {
       const [res, candidatesRes] = await Promise.all([
@@ -2208,6 +2213,7 @@ const AdminDashboard = () => {
         res.ok ? res.json() : Promise.resolve([]),
         candidatesRes.ok ? candidatesRes.json() : Promise.resolve({}),
       ]);
+      if (reqSeq !== fetchUpdatesReqSeqRef.current) return;
 
       setActiveCandidates(activeCands);
 
@@ -2240,7 +2246,10 @@ const AdminDashboard = () => {
             isOffline: candInfo.isOffline,
             submittedAt: null
           };
-        });
+        })
+        .sort((a, b) =>
+          (a.studentName || a.studentEmail || "").localeCompare(b.studentName || b.studentEmail || "")
+        );
 
       // Overlay active session telemetry onto DB results for active candidates
       const mergedDbResults = dbResults.map((r: any) => {
@@ -2264,14 +2273,20 @@ const AdminDashboard = () => {
           ...r,
           isActive: false
         };
-      });
+      }).sort((a: any, b: any) =>
+        (a.studentName || a.studentEmail || "").localeCompare(b.studentName || b.studentEmail || "")
+      );
 
       setResults([...activeResults, ...mergedDbResults]);
 
     } catch (err) {
-      console.error("Error fetching updates:", err);
+      if (reqSeq === fetchUpdatesReqSeqRef.current) {
+        console.error("Error fetching updates:", err);
+      }
     } finally {
-      setLoadingResults(false);
+      if (reqSeq === fetchUpdatesReqSeqRef.current) {
+        setLoadingResults(false);
+      }
     }
   }, [monitorExam]);
 
@@ -4010,6 +4025,19 @@ const AdminDashboard = () => {
               >
                 <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
                 {!isSidebarCollapsed && <span className="whitespace-nowrap">AI Interview Reports</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("interview_queue")}
+                title="HR Interview Queue"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
+                  activeTab === "interview_queue"
+                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0 text-indigo-400" />
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">HR Interview Queue</span>}
               </button>
             </div>
 
@@ -5951,6 +5979,7 @@ const AdminDashboard = () => {
                     : null
                 }
                 onClose={assessmentProctorMonitor.closeLiveFeed}
+                onRetry={assessmentProctorMonitor.retryLiveFeed}
               />
             </div>
             );
@@ -5995,6 +6024,8 @@ const AdminDashboard = () => {
             <InterviewManagementHub />
           ) : activeTab === "interview_analytics" ? (
             <InterviewAnalyticsDashboard />
+          ) : activeTab === "interview_queue" ? (
+            <AdminInterviewQueuePanel />
           ) : activeTab === "coding_reports" ? (
             <CodingAdminReports />
           ) : activeTab === "student_test" ? (

@@ -1,9 +1,50 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Ban, Camera, ChevronLeft, ChevronRight, Eye, Monitor, Radio, Search, UserMinus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { LiveFeedTarget, ProctorSnapshotItem } from "@/hooks/useAdminProctorMonitor";
+
+/** Pre-decodes incoming data-URL frames offscreen so live tiles never flash blank during swap. */
+export const SmoothSnapshotImg: React.FC<{
+  src: string;
+  alt: string;
+  className?: string;
+}> = React.memo(({ src, alt, className }) => {
+  const [renderedSrc, setRenderedSrc] = useState(src);
+
+  useEffect(() => {
+    if (!src || src === renderedSrc) return;
+    let cancelled = false;
+    const preloader = new Image();
+    const commit = () => {
+      if (!cancelled) setRenderedSrc(src);
+    };
+    preloader.onload = () => {
+      if (typeof preloader.decode === "function") {
+        preloader.decode().then(commit, commit);
+      } else {
+        commit();
+      }
+    };
+    preloader.onerror = commit;
+    preloader.src = src;
+    return () => {
+      cancelled = true;
+    };
+  }, [src, renderedSrc]);
+
+  return (
+    <img
+      src={renderedSrc}
+      alt={alt}
+      decoding="sync"
+      draggable={false}
+      className={className}
+    />
+  );
+});
+SmoothSnapshotImg.displayName = "SmoothSnapshotImg";
 
 export interface ProctorTileMeta {
   seatLabel?: string;
@@ -38,17 +79,12 @@ const ProctorSnapshotTile = React.memo<TileProps>(
     const hasAlert = alertCount > 0 || strikeCount > 0;
 
     return (
-      <div
-        className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs flex flex-col"
-        style={{ contentVisibility: "auto", containIntrinsicSize: "280px 210px" }}
-      >
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-xs flex flex-col">
         <div className="relative aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
           {snap.screenThumb ? (
-            <img
+            <SmoothSnapshotImg
               src={snap.screenThumb}
               alt={`${snap.studentName || snap.studentEmail} screen`}
-              decoding="async"
-              draggable={false}
               className="w-full h-full object-cover"
             />
           ) : (
@@ -61,11 +97,9 @@ const ProctorSnapshotTile = React.memo<TileProps>(
           {/* Picture-in-Picture Camera Thumbnail */}
           <div className="absolute bottom-2 right-2 w-20 h-14 rounded-lg border border-white/40 bg-slate-900 overflow-hidden shadow-md flex items-center justify-center">
             {snap.cameraThumb ? (
-              <img
+              <SmoothSnapshotImg
                 src={snap.cameraThumb}
                 alt={`${snap.studentName || snap.studentEmail} camera`}
-                decoding="async"
-                draggable={false}
                 className="w-full h-full object-cover scale-x-[-1]"
               />
             ) : (
@@ -166,6 +200,7 @@ const ProctorSnapshotTile = React.memo<TileProps>(
     prev.meta?.assignedSet === next.meta?.assignedSet &&
     prev.meta?.roundStatus === next.meta?.roundStatus &&
     prev.meta?.violationCount === next.meta?.violationCount &&
+    prev.meta?.lastViolationReason === next.meta?.lastViolationReason &&
     prev.onInspectLive === next.onInspectLive &&
     prev.onTerminate === next.onTerminate &&
     prev.onRemove === next.onRemove
@@ -185,6 +220,32 @@ export const LiveProctorGridPanel: React.FC<LiveProctorGridPanelProps> = ({
   const [pageSize, setPageSize] = useState<number>(12);
   const [page, setPage] = useState<number>(1);
 
+  // Ref-backed callbacks ensure parent 1s ticks / inline lambdas never defeat React.memo on tiles
+  const getMetaRef = useRef(getMeta);
+  getMetaRef.current = getMeta;
+  const onInspectLiveRef = useRef(onInspectLive);
+  onInspectLiveRef.current = onInspectLive;
+  const onTerminateRef = useRef(onTerminate);
+  onTerminateRef.current = onTerminate;
+  const onRemoveRef = useRef(onRemove);
+  onRemoveRef.current = onRemove;
+
+  const stableInspectLive = useCallback(
+    (target: LiveFeedTarget) => onInspectLiveRef.current(target),
+    []
+  );
+  const stableTerminate = useCallback(
+    (email: string, name?: string) => onTerminateRef.current?.(email, name),
+    []
+  );
+  const stableRemove = useCallback(
+    (email: string, name?: string) => onRemoveRef.current?.(email, name),
+    []
+  );
+
+  const hasTerminate = Boolean(onTerminate);
+  const hasRemove = Boolean(onRemove);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return snapshots;
@@ -192,9 +253,9 @@ export const LiveProctorGridPanel: React.FC<LiveProctorGridPanelProps> = ({
       (s) =>
         (s.studentName || "").toLowerCase().includes(q) ||
         (s.studentEmail || "").toLowerCase().includes(q) ||
-        (getMeta?.(s.studentEmail)?.seatLabel || "").toLowerCase().includes(q)
+        (getMetaRef.current?.(s.studentEmail)?.seatLabel || "").toLowerCase().includes(q)
     );
-  }, [snapshots, search, getMeta]);
+  }, [snapshots, search]);
 
   const effectivePageSize = pageSize === 0 ? Math.max(1, filtered.length) : pageSize;
   const totalPages = Math.max(1, Math.ceil(filtered.length / effectivePageSize));
@@ -312,9 +373,9 @@ export const LiveProctorGridPanel: React.FC<LiveProctorGridPanelProps> = ({
               key={snap.streamKey}
               snap={snap}
               meta={getMeta?.(snap.studentEmail)}
-              onInspectLive={onInspectLive}
-              onTerminate={onTerminate}
-              onRemove={onRemove}
+              onInspectLive={stableInspectLive}
+              onTerminate={hasTerminate ? stableTerminate : undefined}
+              onRemove={hasRemove ? stableRemove : undefined}
             />
           ))}
         </div>

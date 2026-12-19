@@ -66,12 +66,16 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
     return ["Set A", "Set B", "Set C", "Set D"];
   }, [currentExam]);
 
+  const lobbyReqSeqRef = React.useRef(0);
+
   const fetchLobbyCandidates = useCallback(async (silent = false) => {
     if (!selectedExamCode) return;
+    const reqSeq = ++lobbyReqSeqRef.current;
     if (!silent) setLoading(true);
     try {
       const res = await fetch(`${BASE_URL}/exam/active-candidates/${selectedExamCode}`);
       const data = await res.json();
+      if (reqSeq !== lobbyReqSeqRef.current) return;
       if (res.ok && data) {
         let list: any[] = [];
         if (Array.isArray(data)) {
@@ -89,14 +93,21 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
             ...data[emailKey]
           }));
         }
+        list.sort((a, b) =>
+          (a.studentName || a.studentEmail || "").localeCompare(
+            b.studentName || b.studentEmail || ""
+          ) || (a.studentEmail || "").localeCompare(b.studentEmail || "")
+        );
         setActiveCandidates(list);
       } else {
         setActiveCandidates([]);
       }
     } catch (err) {
-      console.error("Failed to fetch lobby candidates:", err);
+      if (reqSeq === lobbyReqSeqRef.current) {
+        console.error("Failed to fetch lobby candidates:", err);
+      }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && reqSeq === lobbyReqSeqRef.current) setLoading(false);
     }
   }, [selectedExamCode]);
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ResponsiveContainer,
   BarChart,
@@ -14,9 +14,12 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FolderArchive,
   GitCompare,
   KeyRound,
+  Loader2,
   RefreshCw,
+  RotateCcw,
   Search,
   Volume2,
 } from "lucide-react";
@@ -74,6 +77,10 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
   const [dateTo, setDateTo] = useState("");
   const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
   const proctorMonitor = useAdminProctorMonitor("__ALL__", subTab === "overview");
+  const interviewSnapshots = useMemo(
+    () => proctorMonitor.snapshotsList.filter((s) => s.examType === "interview"),
+    [proctorMonitor.snapshotsList]
+  );
 
   // Admin Detailed Inspector Modal
   const [detailOpen, setDetailOpen] = useState(false);
@@ -81,6 +88,8 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
   const [detailData, setDetailData] = useState<InterviewAdminDetailedReportPayload | null>(null);
   const [audioPlayingId, setAudioPlayingId] = useState<string | null>(null);
   const [terminatingSessionId, setTerminatingSessionId] = useState<string | null>(null);
+  const [resettingSessionId, setResettingSessionId] = useState<string | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -277,6 +286,71 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
     }
   };
 
+  const handleGrantReattempt = async (
+    sessionId: string,
+    candidateLabel: string,
+    interviewTitle: string
+  ) => {
+    const confirm = await Swal.fire({
+      title: "Allow Re-Attempt?",
+      text: `Clear ${candidateLabel}'s previous attempt for "${interviewTitle}" so they can retake this AI Voice Interview from scratch?`,
+      icon: "question",
+      showCancelButton: true,
+      confirmButtonColor: "#d97706",
+      confirmButtonText: "Yes, Allow Re-Attempt",
+    });
+    if (!confirm.isConfirmed) return;
+
+    setResettingSessionId(sessionId);
+    try {
+      await interviewApi.resetCandidateAttempt(sessionId);
+      setSelectedSessionIds((prev) => prev.filter((id) => id !== sessionId));
+      await loadOverview();
+      Swal.fire(
+        "Re-Attempt Enabled",
+        `${candidateLabel} can now retake "${interviewTitle}".`,
+        "success"
+      );
+    } catch (err: any) {
+      Swal.fire(
+        "Re-Attempt Failed",
+        err?.response?.data?.message || "Unable to reset candidate attempt.",
+        "error"
+      );
+    } finally {
+      setResettingSessionId(null);
+    }
+  };
+
+  const handleDownloadAllZip = async () => {
+    const reportIds = (overview?.candidateReports || [])
+      .map((r) => String(r.sessionId || "").trim())
+      .filter(Boolean);
+    if (reportIds.length === 0) {
+      Swal.fire("No Reports", "No completed interview reports available to download.", "info");
+      return;
+    }
+    setDownloadingZip(true);
+    try {
+      await interviewApi.downloadAllReportsZip(reportIds);
+      Swal.fire({
+        title: "ZIP Downloaded",
+        text: `Downloaded ${reportIds.length} interview report PDF${reportIds.length === 1 ? "" : "s"} in a ZIP archive.`,
+        icon: "success",
+        timer: 2000,
+        showConfirmButton: false,
+      });
+    } catch (err: any) {
+      Swal.fire(
+        "ZIP Download Failed",
+        err?.response?.data?.message || "Unable to build ZIP file of interview reports.",
+        "error"
+      );
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
   const toggleCompareSelection = (sessionId: string) => {
     setSelectedSessionIds((prev) =>
       prev.includes(sessionId) ? prev.filter((id) => id !== sessionId) : [...prev, sessionId]
@@ -376,6 +450,20 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
             className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold h-8 px-2.5 gap-1"
           >
             <FileSpreadsheet className="h-3 w-3" /> {exporting === "xlsx" ? "..." : "Excel (.xlsx)"}
+          </Button>
+          <Button
+            size="sm"
+            onClick={handleDownloadAllZip}
+            disabled={downloadingZip || (overview?.candidateReports?.length || 0) === 0}
+            className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold h-8 px-2.5 gap-1"
+            title="Download all completed candidate PDF reports inside a single ZIP file"
+          >
+            {downloadingZip ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <FolderArchive className="h-3 w-3" />
+            )}
+            {downloadingZip ? "Zipping..." : "All PDFs (.zip)"}
           </Button>
         </div>
       </div>
@@ -530,7 +618,7 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
             {/* Live / Active Interview Sessions with Terminate Control */}
             <div className="p-4 rounded-xl border border-rose-200/80 bg-rose-50/30 space-y-3">
               <LiveProctorGridPanel
-                snapshots={proctorMonitor.snapshotsList}
+                snapshots={interviewSnapshots}
                 wsConnected={proctorMonitor.wsConnected}
                 onInspectLive={proctorMonitor.openLiveFeed}
                 title="Live AI Interview Screen & Camera Snapshots"
@@ -789,6 +877,27 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
                               title="Download PDF"
                             >
                               <Download className="h-3 w-3" /> PDF
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={resettingSessionId === rep.sessionId}
+                              onClick={() =>
+                                handleGrantReattempt(
+                                  rep.sessionId,
+                                  rep.candidateName || rep.candidateEmail,
+                                  rep.interviewTitle || "AI Interview"
+                                )
+                              }
+                              className="h-7 px-2.5 text-[11px] font-bold text-amber-700 border-amber-200 bg-amber-50 hover:bg-amber-100 gap-1"
+                              title="Clear previous attempt and allow candidate to retake"
+                            >
+                              {resettingSessionId === rep.sessionId ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" />
+                              )}
+                              Re-Attempt
                             </Button>
                           </div>
                         </td>
@@ -1084,6 +1193,7 @@ export const InterviewAnalyticsDashboard: React.FC = () => {
             : null
         }
         onClose={proctorMonitor.closeLiveFeed}
+        onRetry={proctorMonitor.retryLiveFeed}
       />
     </div>
   );

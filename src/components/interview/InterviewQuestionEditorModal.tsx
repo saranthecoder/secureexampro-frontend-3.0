@@ -167,6 +167,10 @@ export const InterviewQuestionEditorModal: React.FC<Props> = ({
       Swal.fire("Validation Error", "Add at least one key concept for semantic answer evaluation.", "warning");
       return;
     }
+    if (!Number.isFinite(Number(maxMarks)) || Number(maxMarks) < 1 || Number(maxMarks) > 1000) {
+      Swal.fire("Validation Error", "Question Marks must be between 1 and 1000.", "warning");
+      return;
+    }
     if (Math.round(criteriaWeightSum) !== 100) {
       Swal.fire("Validation Error", `Evaluation criteria weights must total 100% (currently ${criteriaWeightSum}%).`, "warning");
       return;
@@ -335,9 +339,9 @@ export const InterviewQuestionEditorModal: React.FC<Props> = ({
                 <Input
                   type="number"
                   min={1}
-                  max={100}
-                  value={maxMarks}
-                  onChange={(e) => setMaxMarks(Number(e.target.value))}
+                  max={1000}
+                  value={maxMarks || ""}
+                  onChange={(e) => setMaxMarks(e.target.value === "" ? 0 : Number(e.target.value))}
                   className="bg-white text-xs h-9"
                 />
               </div>

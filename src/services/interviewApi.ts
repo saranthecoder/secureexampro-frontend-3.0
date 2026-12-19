@@ -584,4 +584,36 @@ export const interviewApi = {
     );
     return res.data;
   },
+
+  async resetCandidateAttempt(
+    sessionId: string
+  ): Promise<{ success: boolean; message?: string; deletedCount: number }> {
+    const res = await axiosInstance.post(
+      `/interview/admin/sessions/${sessionId}/reattempt`,
+      {},
+      { headers: authHeaders() }
+    );
+    return res.data;
+  },
+
+  async downloadAllReportsZip(
+    sessionIds: string[],
+    filters?: Record<string, any>
+  ): Promise<void> {
+    const res = await axiosInstance.post(
+      `/interview/admin/reports/download-zip`,
+      { sessionIds, filters },
+      { headers: authHeaders(), responseType: "blob" }
+    );
+    const blob = new Blob([res.data], { type: "application/zip" });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const dateTag = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `interview_reports_${dateTag}.zip`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
 };

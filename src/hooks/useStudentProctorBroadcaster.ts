@@ -13,6 +13,54 @@ export interface UseStudentProctorBroadcasterOptions {
   environmentAlerts?: string[];
 }
 
+const warmVideoMap = new WeakMap<MediaStream, HTMLVideoElement>();
+
+function releaseWarmVideo(stream: MediaStream | null | undefined) {
+  if (!stream) return;
+  const v = warmVideoMap.get(stream);
+  if (v) {
+    try {
+      v.pause();
+      v.srcObject = null;
+    } catch {}
+    warmVideoMap.delete(stream);
+  }
+}
+
+async function grabFromImageCapture(track: MediaStreamTrack, maxWidth: number, quality: number): Promise<string | null> {
+  const ImageCaptureCtor = (typeof window !== "undefined" ? (window as any).ImageCapture : undefined);
+  if (!ImageCaptureCtor) return null;
+  try {
+    const ic = new ImageCaptureCtor(track);
+    if (typeof ic.grabFrame !== "function") return null;
+    const bitmap: ImageBitmap = await Promise.race([
+      ic.grabFrame(),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("grab_timeout")), 500)),
+    ]);
+    try {
+      const srcW = bitmap.width;
+      const srcH = bitmap.height;
+      if (!srcW || !srcH) return null;
+      const scale = Math.min(1, maxWidth / srcW);
+      const w = Math.max(80, Math.round(srcW * scale));
+      const h = Math.max(60, Math.round(srcH * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      return canvas.toDataURL("image/jpeg", quality);
+    } finally {
+      try {
+        bitmap.close();
+      } catch {}
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function captureThumbDataUrl(
   stream: MediaStream | null | undefined,
   maxWidth: number,
@@ -22,30 +70,47 @@ async function captureThumbDataUrl(
   const track = stream.getVideoTracks()[0];
   if (!track || track.readyState !== "live") return null;
 
-  try {
-    const video = document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    video.srcObject = stream;
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        resolve();
-      };
-      video.onloadedmetadata = finish;
-      setTimeout(finish, 400);
-    });
-    await video.play().catch(() => {});
+  // Prefer ImageCapture.grabFrame to avoid creating transient black <video> frames
+  const grabbed = await grabFromImageCapture(track, maxWidth, quality);
+  if (grabbed) return grabbed;
 
-    const srcW = video.videoWidth || track.getSettings?.().width || maxWidth;
-    const srcH = video.videoHeight || track.getSettings?.().height || Math.round((maxWidth * 9) / 16);
-    if (!srcW || !srcH) {
-      video.srcObject = null;
+  try {
+    let video = warmVideoMap.get(stream);
+    if (!video || video.srcObject !== stream) {
+      video = document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      warmVideoMap.set(stream, video);
+    }
+
+    if (video.readyState < 2 || !video.videoWidth) {
+      await new Promise<void>((resolve) => {
+        if (!video || (video.readyState >= 2 && video.videoWidth > 0)) {
+          resolve();
+          return;
+        }
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        video.addEventListener("loadeddata", finish, { once: true });
+        video.addEventListener("canplay", finish, { once: true });
+        setTimeout(finish, 600);
+      });
+    }
+    if (video.paused) {
+      await video.play().catch(() => {});
+    }
+
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
       return null;
     }
 
+    const srcW = video.videoWidth;
+    const srcH = video.videoHeight;
     const scale = Math.min(1, maxWidth / srcW);
     const w = Math.max(80, Math.round(srcW * scale));
     const h = Math.max(60, Math.round(srcH * scale));
@@ -54,12 +119,8 @@ async function captureThumbDataUrl(
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      video.srcObject = null;
-      return null;
-    }
+    if (!ctx) return null;
     ctx.drawImage(video, 0, 0, w, h);
-    video.srcObject = null;
     return canvas.toDataURL("image/jpeg", quality);
   } catch {
     return null;
@@ -82,7 +143,9 @@ export function useStudentProctorBroadcaster({
 
   const wsRef = useRef<WebSocket | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceByViewerRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const snapshotIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const captureInFlightRef = useRef(false);
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fallbackCamRef = useRef<MediaStream | null>(null);
 
@@ -150,7 +213,20 @@ export function useStudentProctorBroadcaster({
 
   useEffect(() => {
     return () => {
+      releaseWarmVideo(screenStream);
+    };
+  }, [screenStream]);
+
+  useEffect(() => {
+    return () => {
+      releaseWarmVideo(activeCameraStream);
+    };
+  }, [activeCameraStream]);
+
+  useEffect(() => {
+    return () => {
       if (fallbackCamRef.current) {
+        releaseWarmVideo(fallbackCamRef.current);
         fallbackCamRef.current.getTracks().forEach((t) => {
           try {
             t.stop();
@@ -170,25 +246,31 @@ export function useStudentProctorBroadcaster({
   }, []);
 
   const emitOneSnapshot = useCallback(async () => {
+    if (captureInFlightRef.current) return;
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const { screenStream: sc, activeCameraStream: cam } = latestPropsRef.current;
+    captureInFlightRef.current = true;
+    try {
+      const { screenStream: sc, activeCameraStream: cam } = latestPropsRef.current;
 
-    const [screenThumb, cameraThumb] = await Promise.all([
-      captureThumbDataUrl(sc, 480, 0.5),
-      captureThumbDataUrl(cam, 240, 0.55),
-    ]);
+      const [screenThumb, cameraThumb] = await Promise.all([
+        captureThumbDataUrl(sc, 480, 0.5),
+        captureThumbDataUrl(cam, 240, 0.55),
+      ]);
 
-    if (ws.readyState !== WebSocket.OPEN) return;
-    ws.send(
-      JSON.stringify({
-        type: "snapshot_frame",
-        screenThumb,
-        cameraThumb,
-        hasScreen: Boolean(sc?.getVideoTracks().some((t) => t.readyState === "live")),
-        hasCamera: Boolean(cam?.getVideoTracks().some((t) => t.readyState === "live")),
-      })
-    );
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(
+        JSON.stringify({
+          type: "snapshot_frame",
+          screenThumb,
+          cameraThumb,
+          hasScreen: Boolean(sc?.getVideoTracks().some((t) => t.readyState === "live")),
+          hasCamera: Boolean(cam?.getVideoTracks().some((t) => t.readyState === "live")),
+        })
+      );
+    } finally {
+      captureInFlightRef.current = false;
+    }
   }, []);
 
   const startSnapshotLoop = useCallback(
@@ -204,6 +286,7 @@ export function useStudentProctorBroadcaster({
   );
 
   const closePeer = useCallback((viewerId: string) => {
+    pendingIceByViewerRef.current.delete(viewerId);
     const pc = peersRef.current.get(viewerId);
     if (pc) {
       try {
@@ -391,17 +474,28 @@ export function useStudentProctorBroadcaster({
         }
 
         if (msg.type === "rtc_answer" && msg.viewerId && msg.sdp) {
-          const pc = peersRef.current.get(String(msg.viewerId));
+          const vId = String(msg.viewerId);
+          const pc = peersRef.current.get(vId);
           if (pc) {
             await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).catch(() => {});
+            const queued = pendingIceByViewerRef.current.get(vId) || [];
+            pendingIceByViewerRef.current.delete(vId);
+            for (const cand of queued) {
+              await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+            }
           }
           return;
         }
 
         if (msg.type === "rtc_ice" && msg.viewerId && msg.candidate) {
-          const pc = peersRef.current.get(String(msg.viewerId));
-          if (pc) {
+          const vId = String(msg.viewerId);
+          const pc = peersRef.current.get(vId);
+          if (pc && pc.remoteDescription) {
             await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+          } else {
+            const existing = pendingIceByViewerRef.current.get(vId) || [];
+            existing.push(msg.candidate);
+            pendingIceByViewerRef.current.set(vId, existing);
           }
           return;
         }

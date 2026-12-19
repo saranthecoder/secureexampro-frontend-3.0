@@ -178,6 +178,9 @@ export const LiveClassroomControlCenter: React.FC = () => {
   const [roundsDirty, setRoundsDirty] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const serverOffsetMsRef = useRef<number>(0);
+  const refreshSeqRef = useRef(0);
+  const activeClassroomRef = useRef<ClassroomSessionData | null>(null);
+  activeClassroomRef.current = activeClassroom;
 
   useEffect(() => {
     const tick = setInterval(() => setNowMs(Date.now() + serverOffsetMsRef.current), 1000);
@@ -277,9 +280,11 @@ export const LiveClassroomControlCenter: React.FC = () => {
   const refreshActiveClassroom = useCallback(async (codeToFetch?: string, isSwitch = false) => {
     const code = codeToFetch || selectedCodeRef.current;
     if (!code) return;
+    const seq = ++refreshSeqRef.current;
     if (isSwitch) setIsSwitchingClassroom(true);
     try {
       const res = await classroomApi.getClassroomState(code);
+      if (seq !== refreshSeqRef.current || selectedCodeRef.current !== code) return;
       if ((res as any)?.serverTime) {
         const srv = new Date((res as any).serverTime).getTime();
         if (Number.isFinite(srv)) serverOffsetMsRef.current = srv - Date.now();
@@ -295,9 +300,11 @@ export const LiveClassroomControlCenter: React.FC = () => {
         });
       }
     } catch (err) {
-      console.error("Failed to refresh classroom:", err);
+      if (seq === refreshSeqRef.current) {
+        console.error("Failed to refresh classroom:", err);
+      }
     } finally {
-      if (isSwitch) setIsSwitchingClassroom(false);
+      if (isSwitch && seq === refreshSeqRef.current) setIsSwitchingClassroom(false);
     }
   }, []);
 
@@ -1004,6 +1011,70 @@ export const LiveClassroomControlCenter: React.FC = () => {
     }
     return cells;
   }, [activeClassroom, admittedList]);
+
+  const handleTerminateRef = useRef(handleTerminateStudent);
+  handleTerminateRef.current = handleTerminateStudent;
+  const handleRemoveRef = useRef(handleRemoveStudent);
+  handleRemoveRef.current = handleRemoveStudent;
+
+  const getTileMeta = useCallback((email: string) => {
+    const room = activeClassroomRef.current;
+    if (!room) return undefined;
+    const key = email.toLowerCase();
+    const p = (room.participants || []).find(
+      (x) => x.studentEmail.toLowerCase() === key
+    );
+    if (!p) return undefined;
+    const seatAlloc = room.activeSeatMap?.[key];
+    const liveRoundType = (room.rounds || []).find(
+      (r) => r.status === "live" || r.roundIndex === room.activeRoundIndex
+    )?.examType;
+    return {
+      seatLabel: p.seatLabel,
+      assignedSet: formatAllocationBadge(seatAlloc, liveRoundType),
+      roundStatus: p.currentRoundStatus,
+      violationCount: p.violationCount || 0,
+      lastViolationReason: p.lastViolationReason || "",
+    };
+  }, []);
+
+  const handleGridTerminate = useCallback((email: string, name?: string) => {
+    const room = activeClassroomRef.current;
+    const p = (room?.participants || []).find(
+      (x) => x.studentEmail.toLowerCase() === email.toLowerCase()
+    );
+    void handleTerminateRef.current(
+      p || {
+        studentEmail: email.toLowerCase(),
+        studentName: name || email,
+        registerId: "",
+        status: "admitted",
+        seatRow: 0,
+        seatCol: 0,
+        seatLabel: "",
+        currentRoundStatus: "in_exam",
+      }
+    );
+  }, []);
+
+  const handleGridRemove = useCallback((email: string, name?: string) => {
+    const room = activeClassroomRef.current;
+    const p = (room?.participants || []).find(
+      (x) => x.studentEmail.toLowerCase() === email.toLowerCase()
+    );
+    void handleRemoveRef.current(
+      p || {
+        studentEmail: email.toLowerCase(),
+        studentName: name || email,
+        registerId: "",
+        status: "admitted",
+        seatRow: 0,
+        seatCol: 0,
+        seatLabel: "",
+        currentRoundStatus: "in_exam",
+      }
+    );
+  }, []);
 
   return (
     <div className="space-y-4 text-left">
@@ -2465,59 +2536,9 @@ export const LiveClassroomControlCenter: React.FC = () => {
               wsConnected={proctorMonitor.wsConnected}
               onInspectLive={proctorMonitor.openLiveFeed}
               title={`Classroom ${activeClassroom.classroomCode} Live Screen & Camera Wall`}
-              getMeta={(email) => {
-                const key = email.toLowerCase();
-                const p = (activeClassroom.participants || []).find(
-                  (x) => x.studentEmail.toLowerCase() === key
-                );
-                const seatAlloc = activeClassroom.activeSeatMap?.[key];
-                const liveRoundType = (activeClassroom.rounds || []).find(
-                  (r) => r.status === "live" || r.roundIndex === activeClassroom.activeRoundIndex
-                )?.examType;
-                return p
-                  ? {
-                      seatLabel: p.seatLabel,
-                      assignedSet: formatAllocationBadge(seatAlloc, liveRoundType),
-                      roundStatus: p.currentRoundStatus,
-                      violationCount: p.violationCount || 0,
-                      lastViolationReason: p.lastViolationReason || "",
-                    }
-                  : undefined;
-              }}
-              onTerminate={(email, name) => {
-                const p = (activeClassroom.participants || []).find(
-                  (x) => x.studentEmail.toLowerCase() === email.toLowerCase()
-                );
-                void handleTerminateStudent(
-                  p || {
-                    studentEmail: email.toLowerCase(),
-                    studentName: name || email,
-                    registerId: "",
-                    status: "admitted",
-                    seatRow: 0,
-                    seatCol: 0,
-                    seatLabel: "",
-                    currentRoundStatus: "in_exam",
-                  }
-                );
-              }}
-              onRemove={(email, name) => {
-                const p = (activeClassroom.participants || []).find(
-                  (x) => x.studentEmail.toLowerCase() === email.toLowerCase()
-                );
-                void handleRemoveStudent(
-                  p || {
-                    studentEmail: email.toLowerCase(),
-                    studentName: name || email,
-                    registerId: "",
-                    status: "admitted",
-                    seatRow: 0,
-                    seatCol: 0,
-                    seatLabel: "",
-                    currentRoundStatus: "in_exam",
-                  }
-                );
-              }}
+              getMeta={getTileMeta}
+              onTerminate={handleGridTerminate}
+              onRemove={handleGridRemove}
             />
           </div>
 
@@ -2536,6 +2557,7 @@ export const LiveClassroomControlCenter: React.FC = () => {
                 : null
             }
             onClose={proctorMonitor.closeLiveFeed}
+            onRetry={proctorMonitor.retryLiveFeed}
           />
         </>
       )}

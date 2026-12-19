@@ -46,6 +46,7 @@ import { interviewApi } from "@/services/interviewApi";
 import { classroomApi } from "@/services/classroomApi";
 import { CardListSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
 import { StudentInterviewDashboardTab } from "@/components/interview/StudentInterviewDashboardTab";
+import { StudentInterviewQueuePanel } from "@/components/interview/StudentInterviewQueuePanel";
 import Swal from "sweetalert2";
 
 const StudentDashboard = () => {
@@ -72,6 +73,7 @@ const StudentDashboard = () => {
     }
     return isQaAdmin ? "join" : "reports";
   });
+  const [interviewSubTab, setInterviewSubTab] = useState<"voice" | "queue">("voice");
 
   const setActiveTab = useCallback(
     (nextTab: "reports" | "practice" | "interviews" | "join" | "profile") => {
@@ -1457,7 +1459,37 @@ const StudentDashboard = () => {
               </div>
             </div>
           ) : activeTab === "interviews" ? (
-            <StudentInterviewDashboardTab />
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setInterviewSubTab("voice")}
+                  className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    interviewSubTab === "voice"
+                      ? "bg-white text-indigo-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  AI Voice Interviews
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInterviewSubTab("queue")}
+                  className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    interviewSubTab === "queue"
+                      ? "bg-white text-indigo-700 shadow-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  HR Interview Queue
+                </button>
+              </div>
+              {interviewSubTab === "voice" ? (
+                <StudentInterviewDashboardTab />
+              ) : (
+                <StudentInterviewQueuePanel />
+              )}
+            </div>
           ) : activeTab === "profile" ? (
             /* ================= PROFILE TAB ================= */
             <div className="max-w-4xl mx-auto py-4 space-y-6 text-left">

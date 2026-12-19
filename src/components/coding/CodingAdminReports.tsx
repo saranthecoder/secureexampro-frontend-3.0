@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   BarChart,
@@ -569,6 +569,24 @@ export const CodingAdminReports: React.FC = () => {
     XLSX.writeFile(wb, `coding_assessment_report_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
+  const monitorExams = useMemo(
+    () =>
+      (data?.filterOptions.exams || []).map(
+        (e) =>
+          ({
+            _id: e._id,
+            examCode: e.examCode,
+            title: e.title,
+            durationMinutes: 0,
+            startTime: "",
+            endTime: "",
+            status: "published",
+            totalMarks: 0,
+          } as CodingExamSummary)
+      ),
+    [data?.filterOptions.exams]
+  );
+
   if (resolvingSession) {
     return (
       <div className="space-y-3">
@@ -854,19 +872,7 @@ export const CodingAdminReports: React.FC = () => {
       {/* Tab Content */}
       {activeTab === "live" && (
         <CodingLiveMonitor
-          exams={(data?.filterOptions.exams || []).map(
-            (e) =>
-              ({
-                _id: e._id,
-                examCode: e.examCode,
-                title: e.title,
-                durationMinutes: 0,
-                startTime: "",
-                endTime: "",
-                status: "published",
-                totalMarks: 0,
-              } as CodingExamSummary)
-          )}
+          exams={monitorExams}
           initialExamId={examId}
         />
       )}

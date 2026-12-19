@@ -65,6 +65,7 @@ export const CodingQuestionBank: React.FC = () => {
   const [questions, setQuestions] = useState<CodingQuestionItem[]>([]);
   const [exams, setExams] = useState<CodingExamSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [activeSection, setActiveSection] = useState<"drives" | "bank">("drives");
 
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState("");
@@ -1043,7 +1044,10 @@ export const CodingQuestionBank: React.FC = () => {
           <Button
             type="button"
             size="sm"
-            onClick={() => setShowCreateExam((v) => !v)}
+            onClick={() => {
+              setActiveSection("drives");
+              setShowCreateExam((v) => !v);
+            }}
             className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold h-8 px-2.5 gap-1"
           >
             <Layers className="h-3.5 w-3.5" /> New Exam
@@ -1062,8 +1066,36 @@ export const CodingQuestionBank: React.FC = () => {
         </div>
       </div>
 
+      {/* Segmented Sub-Tabs (Matches NotePad Code & Lobby style) */}
+      <div className="inline-flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+        <button
+          type="button"
+          onClick={() => setActiveSection("drives")}
+          className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            activeSection === "drives"
+              ? "bg-white text-indigo-700 shadow-sm"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          Coding Drives ({exams.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection("bank")}
+          className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            activeSection === "bank"
+              ? "bg-white text-emerald-700 shadow-sm"
+              : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <Code2 className="h-3.5 w-3.5" />
+          Question Bank ({questions.filter((q) => !q.isArchived).length})
+        </button>
+      </div>
+
       {/* Quick Create Coding Exam Panel */}
-      {showCreateExam && (
+      {showCreateExam && activeSection === "drives" && (
         <Card className="border border-indigo-200 bg-indigo-50/40 rounded-2xl">
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-bold text-slate-900">Create Coding Examination</CardTitle>
@@ -1126,7 +1158,128 @@ export const CodingQuestionBank: React.FC = () => {
         </Card>
       )}
 
-      {/* Compact 4-Step Exam Workflow Strip */}
+      {/* TAB 1: ALL CREATED CODING DRIVES */}
+      {activeSection === "drives" && (
+        <div className="space-y-3.5">
+          <Card className="border border-slate-200 bg-white rounded-2xl shadow-sm overflow-hidden">
+            <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-sm font-black text-slate-900">
+                  Created Coding Examinations ({exams.length})
+                </CardTitle>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Select a coding drive below to manage its question pool, timing, results, or live monitor.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setShowCreateExam(true)}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold h-8 px-3 gap-1"
+              >
+                <Plus className="h-3.5 w-3.5" /> Create Coding Drive
+              </Button>
+            </CardHeader>
+            <CardContent className="p-0">
+              {exams.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No coding examinations created yet. Click <strong>Create Coding Drive</strong> to get started.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500 tracking-wider">
+                        <th className="px-4 py-2.5">Exam Title</th>
+                        <th className="px-4 py-2.5">Code</th>
+                        <th className="px-4 py-2.5">Schedule Window</th>
+                        <th className="px-4 py-2.5 text-center">Duration</th>
+                        <th className="px-4 py-2.5 text-center">Pool / Draw</th>
+                        <th className="px-4 py-2.5 text-center">Status</th>
+                        <th className="px-4 py-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {exams.map((ex) => {
+                        const isSelected = ex._id === targetExamId;
+                        const poolLen = ex.questionIds?.length || 0;
+                        const drawLabel = ex.questionsPerCandidate ? `${ex.questionsPerCandidate}/Stu` : "All";
+                        return (
+                          <tr
+                            key={ex._id}
+                            onClick={() => setTargetExamId(ex._id)}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? "bg-indigo-50/70" : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <td className="px-4 py-2.5 font-bold text-slate-900">
+                              <div className="flex items-center gap-2">
+                                {isSelected && (
+                                  <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
+                                )}
+                                <span>{ex.title}</span>
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge className="bg-amber-50 text-amber-800 border border-amber-200 font-mono text-[10px]">
+                                {ex.examCode}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5 text-[11px] text-slate-600 whitespace-nowrap">
+                              {ex.startTime
+                                ? new Date(ex.startTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
+                                : "N/A"}
+                              {" → "}
+                              {ex.endTime
+                                ? new Date(ex.endTime).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
+                                : "N/A"}
+                            </td>
+                            <td className="px-4 py-2.5 text-center font-semibold text-slate-700 whitespace-nowrap">
+                              {ex.durationMinutes} min
+                            </td>
+                            <td className="px-4 py-2.5 text-center whitespace-nowrap">
+                              <Badge variant="outline" className="text-[10px] font-bold border-blue-200 bg-blue-50 text-blue-700">
+                                {poolLen} Pool · {drawLabel}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5 text-center">
+                              <Badge
+                                className={
+                                  ex.isResultReleased
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px]"
+                                    : "bg-slate-100 text-slate-600 border border-slate-200 text-[10px]"
+                                }
+                              >
+                                {ex.isResultReleased ? "Released" : "Active"}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={isSelected ? "default" : "outline"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTargetExamId(ex._id);
+                                }}
+                                className={`h-7 px-2.5 text-[10px] font-bold ${
+                                  isSelected ? "bg-indigo-600 text-white" : ""
+                                }`}
+                              >
+                                {isSelected ? "Selected" : "Manage"}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+      {/* Selected Exam Controls Card */}
       <Card className="border border-slate-200 bg-white rounded-xl shadow-sm">
         <CardContent className="p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1460,6 +1613,43 @@ export const CodingQuestionBank: React.FC = () => {
           </div>
         </CardContent>
       </Card>
+        </div>
+      )}
+
+      {/* TAB 2: QUESTION BANK */}
+      {activeSection === "bank" && (
+        <div className="space-y-3.5">
+          {selectedQuestionIds.length > 0 && (
+            <div className="p-3 rounded-xl border border-blue-200 bg-blue-50 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-blue-900">
+                {selectedQuestionIds.length} question{selectedQuestionIds.length === 1 ? "" : "s"} selected — attach to a Coding Drive:
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={targetExamId}
+                  onChange={(e) => setTargetExamId(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg border border-blue-300 bg-white text-xs font-bold text-slate-900 min-w-[210px]"
+                >
+                  <option value="">-- Choose Coding Drive --</option>
+                  {exams.map((ex) => (
+                    <option key={ex._id} value={ex._id}>
+                      [{ex.examCode}] {ex.title}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={attaching || !targetExamId}
+                  onClick={handleAttachSelectedToExam}
+                  className="h-8 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold gap-1 px-3"
+                >
+                  <Send className="h-3 w-3" />
+                  {attaching ? "Attaching..." : `Attach (${selectedQuestionIds.length})`}
+                </Button>
+              </div>
+            </div>
+          )}
 
       {/* Search & Filters Bar */}
       <Card className="border border-slate-200 shadow-sm bg-white rounded-2xl">
@@ -1691,6 +1881,8 @@ export const CodingQuestionBank: React.FC = () => {
           })
         )}
       </div>
+        </div>
+      )}
 
       {/* Create / Edit Modal */}
       <CodingQuestionEditorModal
