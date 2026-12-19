@@ -6,8 +6,10 @@ import {
   RefreshCw,
   Search,
   Clock,
-  FileCode
+  FileCode,
+  Grid3X3,
 } from "lucide-react";
+import { ClassroomSeatingPlanner } from "@/components/seating/ClassroomSeatingPlanner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -31,6 +33,7 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [assigning, setAssigning] = useState(false);
+  const [viewMode, setViewMode] = useState<"seating" | "lobby">("seating");
 
   // Filter exams that use set-wise paper allocation (Paper Code / question sets)
   const setBasedExams = useMemo(() => {
@@ -183,6 +186,31 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
 
   return (
     <div className="space-y-3.5 text-left">
+      <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200">
+        <button
+          type="button"
+          onClick={() => setViewMode("seating")}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+            viewMode === "seating" ? "bg-white text-indigo-700 shadow-xs" : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <Grid3X3 className="h-3.5 w-3.5" /> Classroom Seating &amp; Fisher–Yates (All Exams)
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode("lobby")}
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+            viewMode === "lobby" ? "bg-white text-amber-700 shadow-xs" : "text-slate-600 hover:text-slate-900"
+          }`}
+        >
+          <Layers className="h-3.5 w-3.5" /> Live Lobby Set Assignment
+        </button>
+      </div>
+
+      {viewMode === "seating" ? (
+        <ClassroomSeatingPlanner initialExamCode={selectedExamCode} />
+      ) : (
+        <>
       {/* Compact Header Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white px-4 py-3 rounded-xl border border-slate-800 shadow-sm">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -391,6 +419,8 @@ export const SetAllocationManagement: React.FC<SetAllocationManagementProps> = (
           )}
         </CardContent>
       </Card>
+        </>
+      )}
     </div>
   );
 };

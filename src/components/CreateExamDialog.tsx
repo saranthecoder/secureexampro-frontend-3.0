@@ -230,6 +230,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
             const sampleIO = (cleanCellValue(row["Sample Input Output"]) || "Input:\nOutput:").trim();
             const instructions = (cleanCellValue(row["Instructions"]) || "1. Write code in IDE.").trim();
             const probMarks = Number(row["Problem Marks"] || row["Marks"] || 50);
+            const probLanguage = (cleanCellValue(row["Language"] || row["Compiler Language"]) || "java").trim().toLowerCase();
 
             if (!parsedSetsMap[setName]) {
               parsedSetsMap[setName] = {
@@ -249,6 +250,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
               const newProb = {
                 id: `prob_${Object.keys(setObj.problemsMap).length + 1}`,
                 title: probTitle,
+                language: probLanguage,
                 problemStatement: probStatement,
                 sampleInputOutput: sampleIO,
                 instructions: instructions,
@@ -416,17 +418,59 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
       sampleData = [
         {
           "Set Name": "Set A",
-          "Title": "Set A: Queue Implementation Using Stacks",
-          "Problem Statement": "Write paper logic and code implementation for Queue using two Stacks.",
-          "Sample Input Output": "Input: Enqueue(10), Dequeue()\nOutput: 10",
-          "Instructions": "1. Solve on paper during the allotted window."
+          "Title": "Problem 1: Reverse a String",
+          "Language": "java",
+          "Problem Statement": "Write a Java program to reverse the given string without using StringBuilder.reverse().",
+          "Sample Input Output": "Input: Java\nOutput: avaJ",
+          "Instructions": "Write complete executable Java code inside the notepad panel.",
+          "Problem Marks": 50,
+          "Test Case Input": "Java",
+          "Expected Output": "avaJ",
+          "Is Hidden": false,
+          "Test Case Marks": 20,
+          "Explanation": "Open Sample Case 1"
+        },
+        {
+          "Set Name": "Set A",
+          "Title": "Problem 1: Reverse a String",
+          "Language": "java",
+          "Problem Statement": "Write a Java program to reverse the given string without using StringBuilder.reverse().",
+          "Sample Input Output": "Input: Java\nOutput: avaJ",
+          "Instructions": "Write complete executable Java code inside the notepad panel.",
+          "Problem Marks": 50,
+          "Test Case Input": "SecureExam",
+          "Expected Output": "maxEeruceS",
+          "Is Hidden": true,
+          "Test Case Marks": 30,
+          "Explanation": "Hidden Evaluation Case 1"
         },
         {
           "Set Name": "Set B",
-          "Title": "Set B: Binary Tree Level Order Traversal",
-          "Problem Statement": "Write paper logic and code implementation for BFS Level Order Traversal.",
-          "Sample Input Output": "Input: [3,9,20,null,null,15,7]\nOutput: [[3],[9,20],[15,7]]",
-          "Instructions": "1. Solve on paper during the allotted window."
+          "Title": "Problem 1: Sum of Two Integers",
+          "Language": "java",
+          "Problem Statement": "Read two space-separated integers from stdin and print their sum.",
+          "Sample Input Output": "Input: 5 3\nOutput: 8",
+          "Instructions": "Write complete executable Java code inside the notepad panel.",
+          "Problem Marks": 50,
+          "Test Case Input": "5 3",
+          "Expected Output": "8",
+          "Is Hidden": false,
+          "Test Case Marks": 20,
+          "Explanation": "Open Sample Case 1"
+        },
+        {
+          "Set Name": "Set B",
+          "Title": "Problem 1: Sum of Two Integers",
+          "Language": "java",
+          "Problem Statement": "Read two space-separated integers from stdin and print their sum.",
+          "Sample Input Output": "Input: 5 3\nOutput: 8",
+          "Instructions": "Write complete executable Java code inside the notepad panel.",
+          "Problem Marks": 50,
+          "Test Case Input": "125 375",
+          "Expected Output": "500",
+          "Is Hidden": true,
+          "Test Case Marks": 30,
+          "Explanation": "Hidden Evaluation Case 1"
         }
       ];
     } else {
@@ -602,6 +646,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
           const sampleIO = (cleanCellValue(row["Sample Input Output"]) || "Input:\nOutput:").trim();
           const instructions = (cleanCellValue(row["Instructions"]) || "1. Write code in IDE.").trim();
           const probMarks = Number(row["Problem Marks"] || row["Marks"] || 50);
+          const probLanguage = (cleanCellValue(row["Language"] || row["Compiler Language"]) || "java").trim().toLowerCase();
 
           if (!parsedSetsMap[setName]) {
             parsedSetsMap[setName] = {
@@ -621,6 +666,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
             const newProb = {
               id: `prob_${Object.keys(setObj.problemsMap).length + 1}`,
               title: probTitle,
+              language: probLanguage,
               problemStatement: probStatement,
               sampleInputOutput: sampleIO,
               instructions: instructions,

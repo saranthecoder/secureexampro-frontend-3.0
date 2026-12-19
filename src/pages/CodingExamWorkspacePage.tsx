@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { CodingWorkspaceSkeleton } from "@/components/ui/SkeletonPresets";
 import CodingCompilerWorkspace from "@/components/coding/CodingCompilerWorkspace";
 import { codingApi, ensureStudentCodingToken, getCodingToken } from "@/services/codingApi";
+import { classroomApi } from "@/services/classroomApi";
 import { CodingExamWorkspacePayload } from "@/types/coding";
 import { Button } from "@/components/ui/button";
 import { AlertTriangle, RotateCcw, Shield } from "lucide-react";
@@ -10,6 +11,9 @@ import { AlertTriangle, RotateCcw, Shield } from "lucide-react";
 const CodingExamWorkspacePage = () => {
   const { examId } = useParams<{ examId: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const classroomCode = (searchParams.get("classroom") || "").trim().toUpperCase();
+  const classroomRound = Number(searchParams.get("round") || 0);
 
   const storedRole = (() => {
     try {
@@ -19,8 +23,16 @@ const CodingExamWorkspacePage = () => {
     }
   })();
   const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
-  const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
-  const backHomeLabel = isQaAdmin ? "Back to Admin Panel" : "Back to Student Dashboard";
+  const backHomePath = classroomCode
+    ? `/classroom/${classroomCode}`
+    : isQaAdmin
+      ? (storedRole === "examiner" ? "/examiner" : "/coreadmin")
+      : "/student";
+  const backHomeLabel = classroomCode
+    ? "Return to Classroom Hall"
+    : isQaAdmin
+      ? "Back to Admin Panel"
+      : "Back to Student Dashboard";
 
   const [loading, setLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
@@ -151,7 +163,19 @@ const CodingExamWorkspacePage = () => {
       <div className="flex-1 min-h-0">
         <CodingCompilerWorkspace
           workspace={workspace}
-          onAttemptFinished={() => navigate(backHomePath)}
+          classroomCode={classroomCode}
+          onAttemptFinished={async () => {
+            if (classroomCode && workspace?.candidate?.email) {
+              await classroomApi
+                .updateParticipantStatus(classroomCode, {
+                  studentEmail: workspace.candidate.email,
+                  roundStatus: "submitted",
+                  roundIndex: classroomRound || 0,
+                })
+                .catch(() => {});
+            }
+            navigate(backHomePath);
+          }}
         />
       </div>
     </div>

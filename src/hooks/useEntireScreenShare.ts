@@ -60,12 +60,20 @@ export async function requestEntireScreenStream(
   }
 }
 
-export function useEntireScreenShare(active: boolean) {
+export function useEntireScreenShare(
+  active: boolean,
+  externalStream: MediaStream | null = null,
+  externalRequest?: () => Promise<boolean>
+) {
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [isScreenShared, setIsScreenShared] = useState(false);
   const [screenError, setScreenError] = useState<string | null>(null);
   const [isRequesting, setIsRequesting] = useState(false);
   const streamRef = useRef<MediaStream | null>(null);
+
+  const hasExternalLive = Boolean(
+    externalStream && externalStream.getVideoTracks().some((t) => t.readyState === "live")
+  );
 
   const stopScreenShare = useCallback(() => {
     if (streamRef.current) {
@@ -81,6 +89,9 @@ export function useEntireScreenShare(active: boolean) {
   }, []);
 
   const requestScreenShare = useCallback(async (): Promise<boolean> => {
+    if (externalRequest) {
+      return externalRequest();
+    }
     setIsRequesting(true);
     setScreenError(null);
     const { stream, error } = await requestEntireScreenStream(() => {
@@ -124,8 +135,8 @@ export function useEntireScreenShare(active: boolean) {
   }, [stopScreenShare]);
 
   return {
-    screenStream,
-    isScreenShared,
+    screenStream: hasExternalLive ? externalStream : screenStream,
+    isScreenShared: hasExternalLive ? true : isScreenShared,
     screenError,
     isRequesting,
     requestScreenShare,

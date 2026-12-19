@@ -1,9 +1,9 @@
-import React from "react";
+import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Code2, Shield, CheckCircle2 } from "lucide-react";
+import { Plus, Trash2, Code2, Shield, CheckCircle2, Calculator, AlertTriangle } from "lucide-react";
 
 export interface PaperCodeTestCase {
   input: string;
@@ -112,6 +112,21 @@ export function normalizeSetProblems(setObj: PaperCodeSet): PaperCodeProblem[] {
   ];
 }
 
+function splitMarksAcrossTestCases(testCases: PaperCodeTestCase[], totalMarks: number): PaperCodeTestCase[] {
+  const safeTotal = Math.max(0, Math.round(Number(totalMarks) || 0));
+  if (!Array.isArray(testCases) || testCases.length === 0) return [];
+  const base = Math.floor(safeTotal / testCases.length);
+  const rem = safeTotal - base * testCases.length;
+  return testCases.map((tc, i) => {
+    const share = base + (i === testCases.length - 1 ? rem : 0);
+    return { ...tc, weightage: share, marks: share };
+  });
+}
+
+function recalcSetMarks(setObj: PaperCodeSet): number {
+  return (setObj.problems || []).reduce((sum, pr) => sum + Math.max(0, Number(pr.marks || 0)), 0);
+}
+
 export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
   questionSets,
   onChange,
@@ -120,6 +135,13 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
   subheading = "Configure sets (Set A, Set B, ...) with Java coding questions and open/hidden test cases for post-exam compiler evaluation.",
 }) => {
   const isPurple = accentColor === "purple";
+  const initialMarksPerQ = (() => {
+    const firstSet = questionSets[0];
+    if (!firstSet) return 50;
+    const firstProb = normalizeSetProblems(firstSet)[0];
+    return Math.max(1, Number(firstProb?.marks || 50));
+  })();
+  const [globalMarksPerQuestion, setGlobalMarksPerQuestion] = useState<number>(initialMarksPerQ);
 
   const cloneSets = () =>
     questionSets.map((s) => ({
@@ -130,15 +152,57 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
       })),
     }));
 
+  const setTotals = questionSets.map((s) => ({
+    label: s.setName || "Set",
+    marks: normalizeSetProblems(s).reduce((sum, p) => sum + Number(p.marks || 0), 0),
+    count: normalizeSetProblems(s).length,
+  }));
+  const minSetMarks = setTotals.length ? Math.min(...setTotals.map((t) => t.marks)) : 0;
+  const maxSetMarks = setTotals.length ? Math.max(...setTotals.map((t) => t.marks)) : 0;
+  const setsBalanced = setTotals.length > 0 && minSetMarks === maxSetMarks;
+
+  const handleApplyGlobalMarks = () => {
+    const targetMarks = Math.max(1, Math.round(Number(globalMarksPerQuestion) || 0));
+    const next = cloneSets().map((s) => {
+      const updatedProblems = s.problems.map((p) => ({
+        ...p,
+        marks: targetMarks,
+        testCases: splitMarksAcrossTestCases(p.testCases, targetMarks),
+      }));
+      return {
+        ...s,
+        problems: updatedProblems,
+        marks: updatedProblems.reduce((sum, p) => sum + Number(p.marks || 0), 0),
+      };
+    });
+    onChange(next);
+  };
+
+  const handleAutoSplitProblemWeights = (sIdx: number, pIdx: number) => {
+    const next = cloneSets();
+    const prob = next[sIdx].problems[pIdx];
+    const target = Math.max(0, Number(prob.marks || 0));
+    prob.testCases = splitMarksAcrossTestCases(prob.testCases, target);
+    next[sIdx].marks = recalcSetMarks(next[sIdx]);
+    onChange(next);
+  };
+
   const handleAddSet = () => {
     const nextLetter = String.fromCharCode(65 + questionSets.length);
     const setName = `Set ${nextLetter}`;
+    const qMarks = Math.max(1, Math.round(Number(globalMarksPerQuestion) || 50));
+    const p1 = createDefaultProblem(1, setName);
+    const p2 = createDefaultProblem(2, setName);
+    p1.marks = qMarks;
+    p1.testCases = splitMarksAcrossTestCases(p1.testCases, qMarks);
+    p2.marks = qMarks;
+    p2.testCases = splitMarksAcrossTestCases(p2.testCases, qMarks);
     const next = cloneSets();
     next.push({
       setName,
       title: `${setName} Notepad Coding Paper`,
-      marks: 100,
-      problems: [createDefaultProblem(1, setName), createDefaultProblem(2, setName)],
+      marks: qMarks * 2,
+      problems: [p1, p2],
     });
     onChange(next);
   };
@@ -151,13 +215,19 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
   const handleAddProblem = (sIdx: number) => {
     const next = cloneSets();
     const setLabel = next[sIdx].setName || `Set ${String.fromCharCode(65 + sIdx)}`;
-    next[sIdx].problems.push(createDefaultProblem(next[sIdx].problems.length + 1, setLabel));
+    const qMarks = Math.max(1, Math.round(Number(globalMarksPerQuestion) || 50));
+    const prob = createDefaultProblem(next[sIdx].problems.length + 1, setLabel);
+    prob.marks = qMarks;
+    prob.testCases = splitMarksAcrossTestCases(prob.testCases, qMarks);
+    next[sIdx].problems.push(prob);
+    next[sIdx].marks = recalcSetMarks(next[sIdx]);
     onChange(next);
   };
 
   const handleRemoveProblem = (sIdx: number, pIdx: number) => {
     const next = cloneSets();
     next[sIdx].problems = next[sIdx].problems.filter((_, i) => i !== pIdx);
+    next[sIdx].marks = recalcSetMarks(next[sIdx]);
     onChange(next);
   };
 
@@ -231,6 +301,73 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
         </Button>
       </div>
 
+      {/* Overall Marks per Question & Set-Wise Total Calculator */}
+      <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-xs space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Calculator className={`h-4 w-4 ${isPurple ? "text-purple-600" : "text-emerald-600"}`} />
+            <Label className="text-[11px] font-black uppercase tracking-wide text-slate-700">
+              Overall Marks / Question
+            </Label>
+            <Input
+              type="number"
+              min={1}
+              value={globalMarksPerQuestion}
+              onChange={(e) => setGlobalMarksPerQuestion(Math.max(1, Number(e.target.value) || 0))}
+              className="w-20 h-8 text-xs font-black text-center border-slate-300"
+            />
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleApplyGlobalMarks}
+              className={`h-8 px-3 text-[11px] font-bold text-white rounded-lg ${
+                isPurple ? "bg-purple-600 hover:bg-purple-700" : "bg-emerald-600 hover:bg-emerald-700"
+              }`}
+            >
+              Apply to All Sets &amp; Balance Weights
+            </Button>
+          </div>
+
+          {setTotals.length > 0 && (
+            <Badge
+              className={
+                setsBalanced
+                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold gap-1"
+                  : "bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold gap-1"
+              }
+            >
+              {setsBalanced ? (
+                <>
+                  <CheckCircle2 className="h-3 w-3" /> All Sets Balanced ({minSetMarks} Marks each)
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-3 w-3" /> Set Marks Vary ({minSetMarks}–{maxSetMarks})
+                </>
+              )}
+            </Badge>
+          )}
+        </div>
+
+        {setTotals.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+            <span className="text-[10px] font-bold uppercase text-slate-400">Set Totals:</span>
+            {setTotals.map((t, idx) => (
+              <span
+                key={`${t.label}-${idx}`}
+                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${
+                  isPurple
+                    ? "bg-purple-50 text-purple-900 border-purple-200"
+                    : "bg-emerald-50 text-emerald-900 border-emerald-200"
+                }`}
+              >
+                {t.label}: <strong className="font-mono">{t.marks}</strong> Marks ({t.count} Q{t.count === 1 ? "" : "s"})
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="space-y-5">
         {questionSets.map((rawSet, sIdx) => {
           const problemsInSet = normalizeSetProblems(rawSet);
@@ -292,18 +429,27 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
               <div className="space-y-4">
                 {problemsInSet.map((p, pIdx) => {
                   const pTestCases = p.testCases || [];
+                  const pMarks = Number(p.marks || 0);
+                  const tcWeightSum = pTestCases.reduce(
+                    (sum, tc) => sum + Number(tc.weightage ?? tc.marks ?? 0),
+                    0
+                  );
+                  const weightsMatch = tcWeightSum === pMarks;
                   return (
                     <div
                       key={pIdx}
                       className="p-3.5 border border-slate-200 rounded-xl bg-slate-50/60 space-y-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-[11px] font-black text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-md">
                             Question #{pIdx + 1}
                           </span>
                           <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                             {(p.language || "java").toUpperCase()}
+                          </span>
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded bg-slate-900 text-white font-mono">
+                            {pMarks} Marks
                           </span>
                         </div>
                         {problemsInSet.length > 1 && (
@@ -405,10 +551,30 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
 
                       <div className="pt-2 border-t border-slate-200 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                          <span className="flex items-center gap-1.5">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                            Compiler Evaluation Test Cases ({pTestCases.length})
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="flex items-center gap-1.5">
+                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                              Compiler Evaluation Test Cases ({pTestCases.length})
+                            </span>
+                            <Badge
+                              className={
+                                weightsMatch
+                                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-mono"
+                                  : "bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-mono"
+                              }
+                            >
+                              Weight Sum: {tcWeightSum} / {pMarks}
+                            </Badge>
+                            {!weightsMatch && pTestCases.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleAutoSplitProblemWeights(sIdx, pIdx)}
+                                className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline"
+                              >
+                                Auto-Split {pMarks} Marks
+                              </button>
+                            )}
+                          </div>
                           <Button
                             type="button"
                             size="sm"

@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useClassroomProctor } from "@/contexts/ClassroomProctorContext";
+import { classroomApi } from "@/services/classroomApi";
 import {
   Mic,
   Square,
@@ -54,6 +56,13 @@ function formatClock(totalSeconds: number) {
 export const InterviewSessionPage: React.FC = () => {
   const { templateId } = useParams<{ templateId: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const classroomCode = (searchParams.get("classroom") || "").trim().toUpperCase();
+  const classroomRound = Number(searchParams.get("round") || 0);
+  const classroomProctor = useClassroomProctor();
+  const isClassroomManaged = Boolean(
+    classroomCode && classroomProctor && classroomProctor.activeClassroomCode === classroomCode
+  );
 
   const storedUserMeta = (() => {
     try {
@@ -66,7 +75,11 @@ export const InterviewSessionPage: React.FC = () => {
   const storedStudentEmail = storedUserMeta?.email || "";
   const storedStudentName = storedUserMeta?.name || storedStudentEmail;
   const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
-  const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
+  const backHomePath = classroomCode
+    ? `/classroom/${classroomCode}`
+    : isQaAdmin
+      ? (storedRole === "examiner" ? "/examiner" : "/coreadmin")
+      : "/student";
   const [resettingTest, setResettingTest] = useState(false);
 
   const {
@@ -117,7 +130,23 @@ export const InterviewSessionPage: React.FC = () => {
   const activeInterviewSecurityEnabled = Boolean(
     session && conversationState !== "COMPLETED" && !session.terminated && session.status !== "terminated"
   );
-  const screenShare = useEntireScreenShare(conversationState !== "COMPLETED");
+  const screenShare = useEntireScreenShare(
+    conversationState !== "COMPLETED",
+    isClassroomManaged ? classroomProctor?.screenStream || null : null,
+    isClassroomManaged ? classroomProctor?.requestClassroomScreenShare : undefined
+  );
+
+  useEffect(() => {
+    if (conversationState === "COMPLETED" && classroomCode && storedStudentEmail) {
+      classroomApi
+        .updateParticipantStatus(classroomCode, {
+          studentEmail: storedStudentEmail,
+          roundStatus: session?.terminated ? "terminated" : "submitted",
+          roundIndex: classroomRound || 0,
+        })
+        .catch(() => {});
+    }
+  }, [conversationState, classroomCode, classroomRound, storedStudentEmail, session?.terminated]);
 
   const tts = useInterviewTtsPlayer({
     onPlaybackComplete: async () => {
@@ -180,7 +209,7 @@ export const InterviewSessionPage: React.FC = () => {
   });
 
   useStudentProctorBroadcaster({
-    enabled: activeInterviewSecurityEnabled && screenShare.isScreenShared,
+    enabled: !isClassroomManaged && activeInterviewSecurityEnabled && screenShare.isScreenShared,
     examType: "interview",
     examCode: session?.interviewCode || eligibility?.interview?.interviewCode || "",
     studentEmail: storedStudentEmail,

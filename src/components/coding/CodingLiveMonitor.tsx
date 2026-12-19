@@ -26,6 +26,10 @@ import { KpiGridSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets"
 import { codingApi } from "@/services/codingApi";
 import { useAdminProctorMonitor } from "@/hooks/useAdminProctorMonitor";
 import { LiveProctorGridPanel } from "@/components/proctor/LiveProctorGridPanel";
+import {
+  ClassroomOverrideBanner,
+  useClassroomExamOverride,
+} from "@/components/proctor/ClassroomOverrideBanner";
 import { LiveProctorViewerModal } from "@/components/proctor/LiveProctorViewerModal";
 import { CodingExamSummary, CodingLiveMonitorCandidate, CodingLiveMonitorPayload } from "@/types/coding";
 import Swal from "sweetalert2";
@@ -57,9 +61,10 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
   const [selectedAttemptIds, setSelectedAttemptIds] = useState<string[]>([]);
   const [bulkUpdating, setBulkUpdating] = useState(false);
 
+  const codingClassroomOverride = useClassroomExamOverride(snapshot?.exam?.examCode);
   const proctorMonitor = useAdminProctorMonitor(
     snapshot?.exam?.examCode || "",
-    Boolean(snapshot?.exam?.examCode)
+    Boolean(snapshot?.exam?.examCode) && !codingClassroomOverride
   );
 
   useEffect(() => {
@@ -399,12 +404,16 @@ export const CodingLiveMonitor: React.FC<CodingLiveMonitorProps> = ({
                 </div>
               )}
 
-              <LiveProctorGridPanel
-                snapshots={proctorMonitor.snapshotsList}
-                wsConnected={proctorMonitor.wsConnected}
-                onInspectLive={proctorMonitor.openLiveFeed}
-                title="Live Coding LeetCode Screen & Camera Snapshots"
-              />
+              {codingClassroomOverride ? (
+                <ClassroomOverrideBanner assignment={codingClassroomOverride} />
+              ) : (
+                <LiveProctorGridPanel
+                  snapshots={proctorMonitor.snapshotsList}
+                  wsConnected={proctorMonitor.wsConnected}
+                  onInspectLive={proctorMonitor.openLiveFeed}
+                  title="Live Coding LeetCode Screen & Camera Snapshots"
+                />
+              )}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left">

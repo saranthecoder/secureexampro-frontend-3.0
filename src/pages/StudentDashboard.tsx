@@ -43,6 +43,7 @@ import {
 import BASE_URL from "@/config/api";
 import { codingApi, ensureStudentCodingToken } from "@/services/codingApi";
 import { interviewApi } from "@/services/interviewApi";
+import { classroomApi } from "@/services/classroomApi";
 import { CardListSkeleton, TableSkeleton } from "@/components/ui/SkeletonPresets";
 import { StudentInterviewDashboardTab } from "@/components/interview/StudentInterviewDashboardTab";
 import Swal from "sweetalert2";
@@ -346,6 +347,17 @@ const StudentDashboard = () => {
 
     try {
       setLoaderMessage("");
+
+      // Check if entered code belongs to a Live Virtual Classroom first
+      try {
+        const clsRes = await classroomApi.getClassroomState(trimmedCode);
+        if (clsRes?.classroom?.classroomCode) {
+          navigate(`/classroom/${trimmedCode}`);
+          return;
+        }
+      } catch {
+        // Not a classroom code; fall through to standard/coding/interview check
+      }
 
       const res = await fetch(
         `${BASE_URL}/exam/${trimmedCode}?email=${encodeURIComponent(parsedUser.email)}&preview=1`
@@ -1409,15 +1421,15 @@ const StudentDashboard = () => {
                   </div>
 
                   <div className="space-y-2">
-                    <h1 className="text-2xl font-black tracking-tight">Access Assessment</h1>
+                    <h1 className="text-2xl font-black tracking-tight">Access Assessment or Classroom</h1>
                     <p className="text-slate-400 text-xs max-w-sm mx-auto">
-                      Enter the exam access code provided by your administrator to launch the assessment.
+                      Enter an Exam Access Code or a Live Classroom Code (e.g. CLS-XXXX) provided by your administrator.
                     </p>
                   </div>
 
                   <div className="space-y-4 max-w-xs mx-auto">
                     <Input
-                      placeholder="ENTER ACCESS CODE"
+                      placeholder="EXAM OR CLASSROOM CODE"
                       value={examCode}
                       onChange={(e) => setExamCode(e.target.value.toUpperCase())}
                       className="bg-slate-950/80 border-slate-700/80 focus-visible:ring-blue-500 h-12 text-center font-mono text-lg font-bold tracking-widest text-blue-400 placeholder:text-slate-600"

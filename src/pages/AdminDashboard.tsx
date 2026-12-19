@@ -6,6 +6,8 @@ import axiosInstance from "@/config/axiosClient";
 import CreateExamDialog from "@/components/CreateExamDialog";
 import UsersManagement from "@/components/UsersManagement";
 import SetAllocationManagement from "@/components/SetAllocationManagement";
+import ClassroomSeatingPlanner from "@/components/seating/ClassroomSeatingPlanner";
+import LiveClassroomControlCenter from "@/components/classroom/LiveClassroomControlCenter";
 import CodingQuestionBank from "@/components/coding/CodingQuestionBank";
 import CodingAdminReports from "@/components/coding/CodingAdminReports";
 import InterviewManagementHub from "@/components/interview/InterviewManagementHub";
@@ -15,6 +17,10 @@ import { PaperCodeSetsBuilder, PaperCodeSet } from "@/components/PaperCodeSetsBu
 import { codingApi, getCodingToken } from "@/services/codingApi";
 import { useAdminProctorMonitor } from "@/hooks/useAdminProctorMonitor";
 import { LiveProctorGridPanel } from "@/components/proctor/LiveProctorGridPanel";
+import {
+  ClassroomOverrideBanner,
+  useClassroomExamOverride,
+} from "@/components/proctor/ClassroomOverrideBanner";
 import { LiveProctorViewerModal } from "@/components/proctor/LiveProctorViewerModal";
 import { interviewApi } from "@/services/interviewApi";
 import Loader from "@/components/Loader";
@@ -112,6 +118,7 @@ const ADMIN_TAB_KEYS = [
   "coding_bank",
   "coding_reports",
   "set_allocation",
+  "classroom_seating",
   "student_test",
   "examiners",
   "students",
@@ -130,6 +137,7 @@ const AdminDashboard = () => {
   const { logout } = useAuth();
   const [exams, setExams] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [seatingSubView, setSeatingSubView] = useState<"live_classroom" | "roster_planner">("live_classroom");
   const [loadingModuleStats, setLoadingModuleStats] = useState(false);
   const [dashboardDriveTab, setDashboardDriveTab] = useState<"exams" | "coding" | "interviews">("exams");
   const [moduleStats, setModuleStats] = useState<{
@@ -546,9 +554,10 @@ const AdminDashboard = () => {
     ((activeTab === "notepad_monitoring") === isPaperCodeType(monitorExam.assessmentType))
       ? monitorExam
       : null;
+  const assessmentClassroomOverride = useClassroomExamOverride(activeProctorDrive?.examCode);
   const assessmentProctorMonitor = useAdminProctorMonitor(
     activeProctorDrive?.examCode || "",
-    isAssessmentOrNotepadLiveOpen && Boolean(activeProctorDrive?.examCode)
+    isAssessmentOrNotepadLiveOpen && Boolean(activeProctorDrive?.examCode) && !assessmentClassroomOverride
   );
 
   type MailDispatchItemStatus = "queued" | "sending" | "sent" | "failed" | "skipped";
@@ -3358,8 +3367,8 @@ const AdminDashboard = () => {
                         .filter((r) => {
                           const cleanSearch = scorecardSearchQuery.toLowerCase().trim();
                           const matchesSearch =
-                            r.studentName.toLowerCase().includes(cleanSearch) ||
-                            r.studentEmail.toLowerCase().includes(cleanSearch) ||
+                            (r.studentName || "").toLowerCase().includes(cleanSearch) ||
+                            (r.studentEmail || "").toLowerCase().includes(cleanSearch) ||
                             (r.studentRollNumber || "").toLowerCase().includes(cleanSearch);
 
                           if (scorecardStatusFilter === "all") return matchesSearch;
@@ -3791,6 +3800,19 @@ const AdminDashboard = () => {
               >
                 <Mic className="h-4 w-4 shrink-0 text-indigo-400" />
                 {!isSidebarCollapsed && <span className="whitespace-nowrap">AI Voice Interviews</span>}
+              </button>
+
+              <button
+                onClick={() => setActiveTab("classroom_seating")}
+                title="Classroom Seating & Fisher-Yates Allocation"
+                className={`w-full flex items-center ${isSidebarCollapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-3 py-2"} rounded-xl text-[11.5px] font-bold transition-all text-left whitespace-nowrap ${
+                  activeTab === "classroom_seating"
+                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                    : "hover:bg-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Grid className="h-4 w-4 shrink-0 text-amber-400" />
+                {!isSidebarCollapsed && <span className="whitespace-nowrap">Classroom Seating</span>}
               </button>
 
               <button
@@ -5498,7 +5520,7 @@ const AdminDashboard = () => {
                         type="button"
                         onClick={() => {
                           setOpsSubTab("analysis");
-                          if (activeMonitorExam && viewingExamAnalysis?.examCode !== activeMonitorExam.examCode) {
+                          if (activeMonitorExam) {
                             void handleOpenAnalysis(activeMonitorExam, { stayOnCurrentTab: true });
                           }
                         }}
@@ -5635,16 +5657,20 @@ const AdminDashboard = () => {
                   </div>
 
                   <div className="pt-2 space-y-5">
-                    <LiveProctorGridPanel
-                      snapshots={assessmentProctorMonitor.snapshotsList}
-                      wsConnected={assessmentProctorMonitor.wsConnected}
-                      onInspectLive={assessmentProctorMonitor.openLiveFeed}
-                      title={
-                        isNotepadMonitor
-                          ? "Live NotePad Code Screen & Camera Snapshots"
-                          : "Live Assessment Screen & Camera Snapshots"
-                      }
-                    />
+                    {assessmentClassroomOverride ? (
+                      <ClassroomOverrideBanner assignment={assessmentClassroomOverride} />
+                    ) : (
+                      <LiveProctorGridPanel
+                        snapshots={assessmentProctorMonitor.snapshotsList}
+                        wsConnected={assessmentProctorMonitor.wsConnected}
+                        onInspectLive={assessmentProctorMonitor.openLiveFeed}
+                        title={
+                          isNotepadMonitor
+                            ? "Live NotePad Code Screen & Camera Snapshots"
+                            : "Live Assessment Screen & Camera Snapshots"
+                        }
+                      />
+                    )}
                     {loadingResults ? (
                       <TableSkeleton rows={5} cols={6} />
                     ) : results.length === 0 ? (
@@ -5818,7 +5844,42 @@ const AdminDashboard = () => {
               />
             </div>
             );
-          })() : activeTab === "coding_bank" ? (
+          })() : activeTab === "classroom_seating" ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-2.5 shadow-xs">
+                <div className="inline-flex rounded-xl bg-slate-100 p-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSeatingSubView("live_classroom")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                      seatingSubView === "live_classroom"
+                        ? "bg-indigo-600 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Live Classroom Room (Code Entry &amp; Monitor)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSeatingSubView("roster_planner")}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all ${
+                      seatingSubView === "roster_planner"
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Batch Roster Seating &amp; Sets
+                  </button>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {seatingSubView === "live_classroom"
+                    ? "Generate Classroom Code -> Admit Students -> Assign Seating -> Launch Rounds Live & Monitor Screen + Camera"
+                    : "Select Latest Joined Students -> Form Custom Classroom & Sets -> Save Auto-Allocation"}
+                </span>
+              </div>
+              {seatingSubView === "live_classroom" ? <LiveClassroomControlCenter /> : <ClassroomSeatingPlanner />}
+            </div>
+          ) : activeTab === "coding_bank" ? (
             <CodingQuestionBank />
           ) : activeTab === "interviews" ? (
             <InterviewManagementHub />

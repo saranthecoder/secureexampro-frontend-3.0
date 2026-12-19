@@ -31,6 +31,7 @@ import { useServerExamTimer } from "@/hooks/useServerExamTimer";
 import { useCodingExamSecurity } from "@/hooks/useCodingExamSecurity";
 import { useEntireScreenShare } from "@/hooks/useEntireScreenShare";
 import { useStudentProctorBroadcaster } from "@/hooks/useStudentProctorBroadcaster";
+import { useClassroomProctor } from "@/contexts/ClassroomProctorContext";
 import { ProctorReturnBlockerModal } from "@/components/security/ProctorReturnBlockerModal";
 import { ExtensionAndAppBlockerModal } from "@/components/security/ExtensionAndAppBlockerModal";
 import {
@@ -44,6 +45,7 @@ import Swal from "sweetalert2";
 
 interface CodingCompilerWorkspaceProps {
   workspace: CodingExamWorkspacePayload;
+  classroomCode?: string;
   onAttemptFinished?: () => void;
 }
 
@@ -53,9 +55,15 @@ function getLocalDraftKey(attemptId: string, questionId: string) {
 
 export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = ({
   workspace,
+  classroomCode = "",
   onAttemptFinished,
 }) => {
   const { exam, candidate, attemptId, settings, questions, savedDrafts, expiresAt } = workspace;
+  const classroomProctor = useClassroomProctor();
+  const cleanClassroom = classroomCode.trim().toUpperCase();
+  const isClassroomManaged = Boolean(
+    cleanClassroom && classroomProctor && classroomProctor.activeClassroomCode === cleanClassroom
+  );
 
   const storedUser = useMemo(() => {
     try {
@@ -80,7 +88,11 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
   const [isFinalizingExam, setIsFinalizingExam] = useState(false);
   const finishingRef = useRef(false);
 
-  const screenShare = useEntireScreenShare(!isFinalizingExam);
+  const screenShare = useEntireScreenShare(
+    !isFinalizingExam,
+    isClassroomManaged ? classroomProctor?.screenStream || null : null,
+    isClassroomManaged ? classroomProctor?.requestClassroomScreenShare : undefined
+  );
 
   // Hydrate code per question from server savedDrafts + localStorage fallback
   const [codeByQuestion, setCodeByQuestion] = useState<Record<string, string>>(() => {
@@ -346,6 +358,7 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
 
   useStudentProctorBroadcaster({
     enabled:
+      !isClassroomManaged &&
       security.hasEnteredExam &&
       !security.isLocked &&
       !isFinalizingExam &&
@@ -720,6 +733,12 @@ export const CodingCompilerWorkspace: React.FC<CodingCompilerWorkspaceProps> = (
               <Badge className="bg-slate-800 text-slate-300 border-slate-700 font-mono text-[10px]">
                 {exam.examCode}
               </Badge>
+              {workspace.seatInfo?.seatLabel && (
+                <Badge className="bg-indigo-500/20 text-indigo-300 border-indigo-400/30 font-mono text-[10px]">
+                  {workspace.seatInfo.roomName} • {workspace.seatInfo.seatLabel}
+                  {workspace.seatInfo.assignedSet ? ` • ${workspace.seatInfo.assignedSet}` : ""}
+                </Badge>
+              )}
             </div>
             <h1 className="text-sm font-black text-white leading-tight">{exam.title}</h1>
           </div>

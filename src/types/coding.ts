@@ -322,6 +322,13 @@ export interface CodingExamWorkspacePayload {
   requireAdminSubmitApproval?: boolean;
   lastActiveQuestionId?: string | null;
   lastSavedAt?: string | null;
+  seatInfo?: {
+    roomName: string;
+    row: number;
+    col: number;
+    seatLabel: string;
+    assignedSet?: string;
+  } | null;
   settings: CodingExamSettings | null;
   questions: CodingQuestionItem[];
   savedDrafts: CodingDraft[];

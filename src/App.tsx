@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { ExamStoreProvider } from "@/contexts/ExamStoreContext";
+import { ClassroomProctorProvider } from "@/contexts/ClassroomProctorContext";
 
 const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
 const SystemAdminPanel = lazy(() => import("./pages/SystemAdminPanel"));
@@ -21,6 +22,7 @@ const SignupPage = lazy(() => import("./pages/Signup"));
 const CoreAdminLogin = lazy(() => import("./pages/CoreAdminLogin"));
 const CodingExamWorkspacePage = lazy(() => import("./pages/CodingExamWorkspacePage"));
 const InterviewSessionPage = lazy(() => import("./pages/InterviewSessionPage"));
+const StudentClassroomPage = lazy(() => import("./pages/StudentClassroomPage"));
 
 const queryClient = new QueryClient();
 
@@ -60,7 +62,8 @@ const App = () => (
       <Sonner />
       <AuthProvider>
         <ExamStoreProvider>
-          <BrowserRouter>
+          <ClassroomProctorProvider>
+            <BrowserRouter>
             <Suspense fallback={
               <div className="h-screen w-screen bg-slate-50 flex flex-col items-center justify-center text-slate-700 font-sans">
                 <div className="fixed top-0 left-0 right-0 h-1 bg-slate-200 overflow-hidden">
@@ -138,10 +141,19 @@ const App = () => (
                     </ProtectedRoute>
                   }
                 />
+                <Route
+                  path="/classroom/:code"
+                  element={
+                    <ProtectedRoute role="student">
+                      <StudentClassroomPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>
           </BrowserRouter>
+          </ClassroomProctorProvider>
         </ExamStoreProvider>
       </AuthProvider>
     </TooltipProvider>

@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Swal from "sweetalert2";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
+import { useClassroomProctor } from "@/contexts/ClassroomProctorContext";
+import { classroomApi } from "@/services/classroomApi";
 import { useExamSecurity } from "@/hooks/useExamSecurity";
 import { requestEntireScreenStream } from "@/hooks/useEntireScreenShare";
 import { useStudentProctorBroadcaster } from "@/hooks/useStudentProctorBroadcaster";
@@ -43,6 +45,13 @@ import SecurePaperViewer from "@/components/SecurePaperViewer";
 const ExamPage = () => {
   const { code } = useParams<{ code: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const classroomCode = (searchParams.get("classroom") || "").trim().toUpperCase();
+  const classroomRound = Number(searchParams.get("round") || 0);
+  const classroomProctor = useClassroomProctor();
+  const isClassroomManaged = Boolean(
+    classroomCode && classroomProctor && classroomProctor.activeClassroomCode === classroomCode
+  );
 
   const storedRole = (() => {
     try {
@@ -52,8 +61,16 @@ const ExamPage = () => {
     }
   })();
   const isQaAdmin = storedRole === "admin" || storedRole === "examiner";
-  const backHomePath = isQaAdmin ? (storedRole === "examiner" ? "/examiner" : "/coreadmin") : "/student";
-  const backHomeLabel = isQaAdmin ? "Back to Admin Panel" : "Back to Dashboard";
+  const backHomePath = classroomCode
+    ? `/classroom/${classroomCode}`
+    : isQaAdmin
+      ? (storedRole === "examiner" ? "/examiner" : "/coreadmin")
+      : "/student";
+  const backHomeLabel = classroomCode
+    ? "Return to Classroom Hall"
+    : isQaAdmin
+      ? "Back to Admin Panel"
+      : "Back to Dashboard";
 
   const [exam, setExam] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -222,7 +239,9 @@ const ExamPage = () => {
   };
 
   // 🔥 FETCH EXAM FROM BACKEND
+  const fatalErrorShownRef = useRef(false);
   const fetchExam = useCallback(async () => {
+    if (fatalErrorShownRef.current) return;
     try {
       const parsedUser = JSON.parse(localStorage.getItem("user") || "{}");
       const effectiveEmail =
@@ -238,13 +257,27 @@ const ExamPage = () => {
       }
 
       if (!res.ok) {
-        Swal.fire({
+        if (fatalErrorShownRef.current) return;
+        fatalErrorShownRef.current = true;
+        const msg = String(data.message || "Exam unavailable");
+
+        // Break auto-launch ping-pong loop when returning to classroom after 403/termination.
+        // Do NOT re-terminate the student from the entire classroom on a stale initial load 403;
+        // active in-exam violations escalate termination from the exam guard itself.
+        if (classroomCode && classroomRound > 0) {
+          try {
+            sessionStorage.setItem(`sep_cls_blocked_${classroomCode}_${classroomRound}`, "1");
+          } catch {}
+        }
+
+        await Swal.fire({
           title: "Unavailable",
-          text: data.message || "Exam unavailable",
+          text: msg,
           icon: "error",
-          confirmButtonColor: "#3b82f6"
+          confirmButtonColor: "#3b82f6",
+          allowOutsideClick: false,
         });
-        navigate(backHomePath);
+        navigate(backHomePath, { replace: true });
         return;
       }
 
@@ -326,8 +359,15 @@ const ExamPage = () => {
         return a.localeCompare(b);
       });
 
+      const hasServerSeatOrder =
+        Array.isArray(data.seatInfo?.questionOrder) && data.seatInfo.questionOrder.length > 0;
+      if (data.seatInfo?.assignedSet) {
+        setAssignedSet((prev) => prev || data.seatInfo.assignedSet);
+      }
+
       const finalSections = sectionNames.map((name) => {
-        const shuffledSectionQuestions = shuffleArray(grouped[name]).map(
+        const baseList = hasServerSeatOrder ? [...grouped[name]] : shuffleArray(grouped[name]);
+        const shuffledSectionQuestions = baseList.map(
           (q: any) => {
             const optionsArray = q.options ? Object.entries(q.options)
               .filter(([_, val]: any) => val !== undefined && val !== null && val.toString().trim() !== "")
@@ -384,7 +424,7 @@ const ExamPage = () => {
     } finally {
       setLoading(false);
     }
-  }, [code, navigate]);
+  }, [code, navigate, classroomCode, classroomRound, backHomePath]);
 
   useEffect(() => {
     if (code) {
@@ -392,10 +432,23 @@ const ExamPage = () => {
     }
   }, [code, fetchExam]);
 
-  // Entire Screen sharing request handler (mandatory monitor surface check)
+  // Entire Screen sharing request handler (reuses active Classroom stream when inside a classroom session)
   const handleShareScreen = async () => {
     setScreenStatus('scanning');
     setIsRequestingScreenShare(true);
+    if (classroomCode && classroomProctor) {
+      const ok = await classroomProctor.requestClassroomScreenShare();
+      setIsRequestingScreenShare(false);
+      if (ok && classroomProctor.screenStream) {
+        setScreenStream(classroomProctor.screenStream);
+        setScreenShared(true);
+        setScreenStatus('success');
+        return;
+      }
+      setScreenShared(false);
+      setScreenStatus('failed');
+      return;
+    }
     const { stream: displayStream, error } = await requestEntireScreenStream(() => {
       setScreenStream(null);
       setScreenShared(false);
@@ -539,30 +592,47 @@ const ExamPage = () => {
     }
   }, [stream, started]);
 
-  // Stop camera stream when submitted
+  // Hydrate shared camera & screen stream continuously from ClassroomProctorContext
   useEffect(() => {
-    if (submitted && stream) {
+    if (!isClassroomManaged || !classroomProctor) return;
+    if (classroomProctor.screenStream && !screenStream) {
+      setScreenStream(classroomProctor.screenStream);
+      setScreenShared(true);
+      setScreenStatus('success');
+    } else if (!classroomProctor.screenStream && screenStream) {
+      setScreenStream(null);
+      setScreenShared(false);
+      setScreenStatus('failed');
+    }
+    if (classroomProctor.cameraStream && !stream) {
+      setStream(classroomProctor.cameraStream);
+    }
+  }, [isClassroomManaged, classroomProctor, classroomProctor?.screenStream, classroomProctor?.cameraStream, screenStream, stream]);
+
+  // Stop camera stream when submitted (skip if managed by ClassroomProctorContext)
+  useEffect(() => {
+    if (!isClassroomManaged && submitted && stream) {
       stream.getTracks().forEach(track => track.stop());
       setStream(null);
     }
-  }, [submitted, stream]);
+  }, [isClassroomManaged, submitted, stream]);
 
-  // Stop screen capture stream when submitted or component unmounts
+  // Stop screen capture stream when submitted or component unmounts (skip if managed by ClassroomProctorContext)
   useEffect(() => {
     return () => {
-      if (screenStream) {
+      if (!isClassroomManaged && screenStream) {
         screenStream.getTracks().forEach(track => track.stop());
       }
     };
-  }, [screenStream]);
+  }, [isClassroomManaged, screenStream]);
 
   useEffect(() => {
-    if ((submitted || isTerminatedByAdmin || Boolean(securityTerminationReason)) && screenStream) {
+    if (!isClassroomManaged && (submitted || isTerminatedByAdmin || Boolean(securityTerminationReason)) && screenStream) {
       screenStream.getTracks().forEach(track => track.stop());
       setScreenStream(null);
       setScreenShared(false);
     }
-  }, [submitted, isTerminatedByAdmin, securityTerminationReason, screenStream]);
+  }, [isClassroomManaged, submitted, isTerminatedByAdmin, securityTerminationReason, screenStream]);
 
   // ==========================================
   // 🔊 Web Audio API Microphone Noise Analyser
@@ -833,7 +903,9 @@ const ExamPage = () => {
       studentEmail: parsedUser.email || "",
       studentRollNumber: parsedUser.rollNumber || "",
       answers: isPaperCodeAssessment ? [] : answers || [],
-      assignedSet: isPaperCodeAssessment ? assignedSet || currentSetObj?.setName || "Set A" : "",
+      assignedSet: isPaperCodeAssessment
+        ? assignedSet || currentSetObj?.setName || "Set A"
+        : exam?.seatInfo?.assignedSet || "",
       codeSubmissions: builtPaperSubmissions,
       terminated: resolvedTerminated,
       terminationReason: resolvedTerminationReason,
@@ -892,6 +964,17 @@ const ExamPage = () => {
       localStorage.removeItem(pendingKey);
       localStorage.removeItem(`answers_${exam.examCode}_${parsedUser.email}`);
       localStorage.removeItem(`paper_notepad_${exam.examCode}_${parsedUser.email}`);
+
+      // Notify live classroom session so round completion updates in real time
+      if (classroomCode && parsedUser?.email) {
+        classroomApi
+          .updateParticipantStatus(classroomCode, {
+            studentEmail: parsedUser.email,
+            roundStatus: resolvedTerminated ? "terminated" : "submitted",
+            roundIndex: classroomRound || 0,
+          })
+          .catch(() => {});
+      }
 
       setSubmitted(true);
       setShowConfirm(false);
@@ -1203,6 +1286,7 @@ const ExamPage = () => {
 
   useStudentProctorBroadcaster({
     enabled:
+      !isClassroomManaged &&
       started &&
       !submitted &&
       !isTerminatedByAdmin &&
@@ -1447,8 +1531,15 @@ const ExamPage = () => {
         return a.localeCompare(b);
       });
 
+      const hasServerSeatOrder =
+        Array.isArray(data.seatInfo?.questionOrder) && data.seatInfo.questionOrder.length > 0;
+      if (data.seatInfo?.assignedSet) {
+        setAssignedSet((prev) => prev || data.seatInfo.assignedSet);
+      }
+
       const finalSections = sectionNames.map((name) => {
-        const shuffledSectionQuestions = shuffleArray(grouped[name]).map(
+        const baseList = hasServerSeatOrder ? [...grouped[name]] : shuffleArray(grouped[name]);
+        const shuffledSectionQuestions = baseList.map(
           (q: any) => {
             const optionsArray = q.options ? Object.entries(q.options)
               .filter(([_, val]: any) => val !== undefined && val !== null && val.toString().trim() !== "")
@@ -2052,6 +2143,18 @@ const ExamPage = () => {
               </div>
 
               {/* Dynamic Permissions Checklist */}
+              {exam.seatInfo?.seatLabel && (
+                <div className="flex items-center justify-between text-xs py-1 border-b border-slate-900/50">
+                  <span className="text-slate-450 flex items-center gap-2">
+                    <Check className="h-4 w-4 text-indigo-400" />
+                    Allocated Classroom Seat &amp; Set
+                  </span>
+                  <span className="font-mono font-bold text-indigo-300">
+                    {exam.seatInfo.roomName} • {exam.seatInfo.seatLabel}
+                    {exam.seatInfo.assignedSet ? ` • ${exam.seatInfo.assignedSet}` : ""}
+                  </span>
+                </div>
+              )}
               {cameraRequired && (
                 <div className="flex items-center justify-between text-xs py-1 border-b border-slate-900/50">
                   <span className="text-slate-450 flex items-center gap-2">
@@ -3174,6 +3277,11 @@ const ExamPage = () => {
                 <Badge className="bg-purple-600 text-white text-xs font-black px-2.5 py-0.5 uppercase">
                   {assignedSet || currentSetObj?.setName || "Set A"}
                 </Badge>
+                {exam?.seatInfo?.seatLabel && (
+                  <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-mono font-bold px-2.5 py-0.5">
+                    {exam.seatInfo.roomName} • Seat {exam.seatInfo.seatLabel}
+                  </Badge>
+                )}
                 <span className="text-xs font-extrabold text-slate-800">
                   Question {safeIdx + 1} of {codingProblems.length}
                 </span>
@@ -3437,7 +3545,7 @@ const ExamPage = () => {
         <div className="flex-1 flex flex-col gap-4">
           {/* SECTION HEADER BAR (Standard Exams Only) */}
           {!isPaperCodeAssessment && (
-            <div className="bg-white border border-gray-200 rounded-md shadow-sm p-3 flex items-center justify-between">
+            <div className="bg-white border border-gray-200 rounded-md shadow-sm p-3 flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-3 flex-wrap">
                 <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Sections:</span>
                 {sections.map((sec, idx) => {
@@ -3461,6 +3569,20 @@ const ExamPage = () => {
                   );
                 })}
               </div>
+              {(exam?.seatInfo?.seatLabel || exam?.seatInfo?.assignedSet) && (
+                <div className="flex items-center gap-1.5">
+                  {exam.seatInfo.assignedSet && (
+                    <Badge className="bg-purple-100 text-purple-800 border border-purple-200 text-[11px] font-black">
+                      {exam.seatInfo.assignedSet}
+                    </Badge>
+                  )}
+                  {exam.seatInfo.seatLabel && (
+                    <Badge className="bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-mono font-bold">
+                      {exam.seatInfo.roomName} • Seat {exam.seatInfo.seatLabel}
+                    </Badge>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
