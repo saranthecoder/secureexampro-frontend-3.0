@@ -228,9 +228,10 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
             const probTitle = (cleanCellValue(row["Problem Title"] || row["Title"] || row["Problem"]) || "Problem 1").trim();
             const probStatement = (cleanCellValue(row["Problem Statement"] || row["Question"]) || `Given target problem data, write an optimal solution.`).trim();
             const sampleIO = (cleanCellValue(row["Sample Input Output"]) || "Input:\nOutput:").trim();
-            const instructions = (cleanCellValue(row["Instructions"]) || "1. Write code in IDE.").trim();
+            const instructions = (cleanCellValue(row["Instructions"]) || "Write complete compilable code inside the notepad panel.").trim();
             const probMarks = Number(row["Problem Marks"] || row["Marks"] || 50);
             const probLanguage = (cleanCellValue(row["Language"] || row["Compiler Language"]) || "java").trim().toLowerCase();
+            const probLogicHint = cleanCellValue(row["Logic Hint"] || row["Expected Logic"] || row["Rubric"] || "").trim();
 
             if (!parsedSetsMap[setName]) {
               parsedSetsMap[setName] = {
@@ -251,6 +252,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                 id: `prob_${Object.keys(setObj.problemsMap).length + 1}`,
                 title: probTitle,
                 language: probLanguage,
+                logicHint: probLogicHint,
                 problemStatement: probStatement,
                 sampleInputOutput: sampleIO,
                 instructions: instructions,
@@ -420,57 +422,41 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
           "Set Name": "Set A",
           "Title": "Problem 1: Reverse a String",
           "Language": "java",
+          "Problem Marks": 20,
           "Problem Statement": "Write a Java program to reverse the given string without using StringBuilder.reverse().",
           "Sample Input Output": "Input: Java\nOutput: avaJ",
-          "Instructions": "Write complete executable Java code inside the notepad panel.",
-          "Problem Marks": 50,
-          "Test Case Input": "Java",
-          "Expected Output": "avaJ",
-          "Is Hidden": false,
-          "Test Case Marks": 20,
-          "Explanation": "Open Sample Case 1"
+          "Instructions": "Write complete compilable Java code. Evaluated 50% Syntax/Compilation + 50% Logic (0 marks if syntax error).",
+          "Logic Hint": "Scanner input, loop, charAt, reverse"
         },
         {
           "Set Name": "Set A",
-          "Title": "Problem 1: Reverse a String",
+          "Title": "Problem 2: Sum of Two Integers",
           "Language": "java",
-          "Problem Statement": "Write a Java program to reverse the given string without using StringBuilder.reverse().",
-          "Sample Input Output": "Input: Java\nOutput: avaJ",
-          "Instructions": "Write complete executable Java code inside the notepad panel.",
-          "Problem Marks": 50,
-          "Test Case Input": "SecureExam",
-          "Expected Output": "maxEeruceS",
-          "Is Hidden": true,
-          "Test Case Marks": 30,
-          "Explanation": "Hidden Evaluation Case 1"
+          "Problem Marks": 20,
+          "Problem Statement": "Read two space-separated integers from stdin and print their sum.",
+          "Sample Input Output": "Input: 5 3\nOutput: 8",
+          "Instructions": "Write complete compilable Java code. Evaluated 50% Syntax/Compilation + 50% Logic (0 marks if syntax error).",
+          "Logic Hint": "Scanner, nextInt, add, println"
         },
         {
           "Set Name": "Set B",
-          "Title": "Problem 1: Sum of Two Integers",
+          "Title": "Problem 1: Check Palindrome String",
           "Language": "java",
-          "Problem Statement": "Read two space-separated integers from stdin and print their sum.",
-          "Sample Input Output": "Input: 5 3\nOutput: 8",
-          "Instructions": "Write complete executable Java code inside the notepad panel.",
-          "Problem Marks": 50,
-          "Test Case Input": "5 3",
-          "Expected Output": "8",
-          "Is Hidden": false,
-          "Test Case Marks": 20,
-          "Explanation": "Open Sample Case 1"
+          "Problem Marks": 20,
+          "Problem Statement": "Write a Java program to check whether a given string is a palindrome.",
+          "Sample Input Output": "Input: madam\nOutput: Palindrome",
+          "Instructions": "Write complete compilable Java code. Evaluated 50% Syntax/Compilation + 50% Logic (0 marks if syntax error).",
+          "Logic Hint": "Scanner, loop, charAt, compare, equals"
         },
         {
           "Set Name": "Set B",
-          "Title": "Problem 1: Sum of Two Integers",
+          "Title": "Problem 2: Find Maximum in Array",
           "Language": "java",
-          "Problem Statement": "Read two space-separated integers from stdin and print their sum.",
-          "Sample Input Output": "Input: 5 3\nOutput: 8",
-          "Instructions": "Write complete executable Java code inside the notepad panel.",
-          "Problem Marks": 50,
-          "Test Case Input": "125 375",
-          "Expected Output": "500",
-          "Is Hidden": true,
-          "Test Case Marks": 30,
-          "Explanation": "Hidden Evaluation Case 1"
+          "Problem Marks": 20,
+          "Problem Statement": "Read N integers into an array and print the maximum value.",
+          "Sample Input Output": "Input: 4\n3 9 2 7\nOutput: 9",
+          "Instructions": "Write complete compilable Java code. Evaluated 50% Syntax/Compilation + 50% Logic (0 marks if syntax error).",
+          "Logic Hint": "Scanner, array, loop, if, max"
         }
       ];
     } else {
@@ -644,9 +630,10 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
           const probTitle = (cleanCellValue(row["Problem Title"] || row["Title"] || row["Problem"]) || "Problem 1").trim();
           const probStatement = (cleanCellValue(row["Problem Statement"] || row["Question"]) || `Given target problem data, write an optimal solution.`).trim();
           const sampleIO = (cleanCellValue(row["Sample Input Output"]) || "Input:\nOutput:").trim();
-          const instructions = (cleanCellValue(row["Instructions"]) || "1. Write code in IDE.").trim();
+          const instructions = (cleanCellValue(row["Instructions"]) || "Write complete compilable code inside the notepad panel.").trim();
           const probMarks = Number(row["Problem Marks"] || row["Marks"] || 50);
           const probLanguage = (cleanCellValue(row["Language"] || row["Compiler Language"]) || "java").trim().toLowerCase();
+          const probLogicHint = cleanCellValue(row["Logic Hint"] || row["Expected Logic"] || row["Rubric"] || "").trim();
 
           if (!parsedSetsMap[setName]) {
             parsedSetsMap[setName] = {
@@ -667,6 +654,7 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
               id: `prob_${Object.keys(setObj.problemsMap).length + 1}`,
               title: probTitle,
               language: probLanguage,
+              logicHint: probLogicHint,
               problemStatement: probStatement,
               sampleInputOutput: sampleIO,
               instructions: instructions,
@@ -837,6 +825,11 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
       formData.append("dispatchPolicy", "manual");
       formData.append("assessmentType", assessmentType);
       if (assessmentType === "paper_code" || assessmentType === "coding_hybrid" || assessmentType === "online_coding") {
+        if (assessmentType === "paper_code" || assessmentType === "coding_hybrid") {
+          formData.append("notepadEvalMode", "syntax_logic");
+          formData.append("syntaxWeightPercent", "50");
+          formData.append("logicWeightPercent", "50");
+        }
         formData.append("questionSets", JSON.stringify(questionSets));
       }
       if (assessmentType === "online_coding") {
@@ -1240,6 +1233,18 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
                 </Button>
               </div>
             </div>
+
+            {(assessmentType === "paper_code" || assessmentType === "coding_hybrid") && (
+              <div className="px-3 py-2 rounded-lg bg-purple-50 border border-purple-200 text-[11px] text-purple-900 flex flex-wrap items-center gap-1.5">
+                <span className="font-black uppercase text-[10px]">Updated Template Columns:</span>
+                <span className="font-mono text-[10px]">
+                  Set Name • Title • Language • Problem Marks • Problem Statement • Sample Input Output • Instructions • Logic Hint
+                </span>
+                <span className="text-[10px] text-purple-700 font-semibold">
+                  (No test cases — evaluated 50% Syntax &amp; Compile + 50% Logic; 0 marks on syntax error)
+                </span>
+              </div>
+            )}
 
             {/* Import Tabs: Excel File vs Google Docs Link */}
             <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
@@ -1673,8 +1678,10 @@ const CreateExamDialog = ({ onExamCreated, mode, buttonLabel }: CreateExamDialog
               questionSets={questionSets}
               onChange={setQuestionSets}
               accentColor="purple"
-              heading="5. NotePad Code Sets & Compiler Test Cases (Set A, B, C, D)"
-              subheading="Students write solutions one question at a time in the split-screen panel notepad (no live compiler). Admin evaluates with the Java compiler & test cases later."
+              heading="5. NotePad Code Sets (Syntax, Compilation & Logic — No Test Cases)"
+              subheading="Students write solutions one question at a time in the split-screen notepad. Evaluated strictly on Syntax/Compilation (50%) and Logic (50%). Any syntax or compile error receives 0 marks."
+              syntaxWeightPercent={50}
+              logicWeightPercent={50}
             />
           )}
 

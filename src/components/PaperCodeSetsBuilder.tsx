@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Trash2, Code2, Shield, CheckCircle2, Calculator, AlertTriangle } from "lucide-react";
+import { Plus, Trash2, Code2, CheckCircle2, Calculator, AlertTriangle, ShieldCheck } from "lucide-react";
 
 export interface PaperCodeTestCase {
   input: string;
@@ -21,6 +21,7 @@ export interface PaperCodeProblem {
   problemStatement: string;
   sampleInputOutput?: string;
   instructions?: string;
+  logicHint?: string;
   starterTemplates?: {
     java?: string;
     python?: string;
@@ -39,6 +40,7 @@ export interface PaperCodeSet {
   problemStatement?: string;
   sampleInputOutput?: string;
   instructions?: string;
+  logicHint?: string;
   testCases?: PaperCodeTestCase[];
   problems: PaperCodeProblem[];
 }
@@ -49,32 +51,20 @@ interface PaperCodeSetsBuilderProps {
   accentColor?: "purple" | "emerald";
   heading?: string;
   subheading?: string;
+  syntaxWeightPercent?: number;
+  logicWeightPercent?: number;
 }
 
-export function createDefaultProblem(problemNumber = 1, setLabel = "Set A"): PaperCodeProblem {
+export function createDefaultProblem(problemNumber = 1, setLabel = "Set A", marks = 50): PaperCodeProblem {
   return {
     title: `Problem ${problemNumber}`,
     language: "java",
-    marks: 50,
+    marks,
     problemStatement: `${setLabel} — Problem ${problemNumber}: Write a Java program to solve the task below.`,
     sampleInputOutput: "Sample Input:\n5\nSample Output:\n5",
-    instructions: "Write complete executable Java code (with Solution/Main class) inside the notepad.",
-    testCases: [
-      {
-        input: "5",
-        expectedOutput: "5",
-        explanation: "Open Sample Test Case 1",
-        isHidden: false,
-        weightage: 25,
-      },
-      {
-        input: "10",
-        expectedOutput: "10",
-        explanation: "Hidden Evaluation Case 1",
-        isHidden: true,
-        weightage: 25,
-      },
-    ],
+    instructions: "Write complete compilable code inside the notepad. Evaluated strictly on Syntax/Compilation (50%) and Logic (50%).",
+    logicHint: "",
+    testCases: [],
   };
 }
 
@@ -84,16 +74,9 @@ export function normalizeSetProblems(setObj: PaperCodeSet): PaperCodeProblem[] {
       ...p,
       title: p.title || `Problem ${idx + 1}`,
       language: p.language || "java",
-      marks:
-        Number(p.marks || 0) > 0
-          ? Number(p.marks)
-          : (p.testCases || []).reduce((s, tc) => s + Number(tc.weightage ?? tc.marks ?? 0), 0) || 50,
-      testCases:
-        Array.isArray(p.testCases) && p.testCases.length > 0
-          ? p.testCases
-          : Array.isArray(setObj.testCases) && setObj.testCases.length > 0
-            ? setObj.testCases
-            : createDefaultProblem(idx + 1, setObj.setName).testCases,
+      marks: Number(p.marks || 0) > 0 ? Number(p.marks) : 50,
+      logicHint: p.logicHint || setObj.logicHint || "",
+      testCases: [],
     }));
   }
   return [
@@ -104,23 +87,10 @@ export function normalizeSetProblems(setObj: PaperCodeSet): PaperCodeProblem[] {
       problemStatement: setObj.problemStatement || "",
       sampleInputOutput: setObj.sampleInputOutput || "",
       instructions: setObj.instructions || "",
-      testCases:
-        Array.isArray(setObj.testCases) && setObj.testCases.length > 0
-          ? setObj.testCases
-          : createDefaultProblem(1, setObj.setName).testCases,
+      logicHint: setObj.logicHint || "",
+      testCases: [],
     },
   ];
-}
-
-function splitMarksAcrossTestCases(testCases: PaperCodeTestCase[], totalMarks: number): PaperCodeTestCase[] {
-  const safeTotal = Math.max(0, Math.round(Number(totalMarks) || 0));
-  if (!Array.isArray(testCases) || testCases.length === 0) return [];
-  const base = Math.floor(safeTotal / testCases.length);
-  const rem = safeTotal - base * testCases.length;
-  return testCases.map((tc, i) => {
-    const share = base + (i === testCases.length - 1 ? rem : 0);
-    return { ...tc, weightage: share, marks: share };
-  });
 }
 
 function recalcSetMarks(setObj: PaperCodeSet): number {
@@ -131,8 +101,10 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
   questionSets,
   onChange,
   accentColor = "purple",
-  heading = "Set-Wise Coding Questions & Compiler Test Cases",
-  subheading = "Configure sets (Set A, Set B, ...) with Java coding questions and open/hidden test cases for post-exam compiler evaluation.",
+  heading = "Set-Wise Coding Questions (Syntax & Logic Evaluation)",
+  subheading = "No test cases required. Submissions are checked for Syntax & Compilation (50%) and Logic (50%). Any syntax/compile error receives 0 marks.",
+  syntaxWeightPercent = 50,
+  logicWeightPercent = 50,
 }) => {
   const isPurple = accentColor === "purple";
   const initialMarksPerQ = (() => {
@@ -146,9 +118,10 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
   const cloneSets = () =>
     questionSets.map((s) => ({
       ...s,
+      testCases: [],
       problems: normalizeSetProblems(s).map((p) => ({
         ...p,
-        testCases: (p.testCases || []).map((tc) => ({ ...tc })),
+        testCases: [],
       })),
     }));
 
@@ -167,7 +140,7 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
       const updatedProblems = s.problems.map((p) => ({
         ...p,
         marks: targetMarks,
-        testCases: splitMarksAcrossTestCases(p.testCases, targetMarks),
+        testCases: [],
       }));
       return {
         ...s,
@@ -178,31 +151,20 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
     onChange(next);
   };
 
-  const handleAutoSplitProblemWeights = (sIdx: number, pIdx: number) => {
-    const next = cloneSets();
-    const prob = next[sIdx].problems[pIdx];
-    const target = Math.max(0, Number(prob.marks || 0));
-    prob.testCases = splitMarksAcrossTestCases(prob.testCases, target);
-    next[sIdx].marks = recalcSetMarks(next[sIdx]);
-    onChange(next);
-  };
-
   const handleAddSet = () => {
     const nextLetter = String.fromCharCode(65 + questionSets.length);
     const setName = `Set ${nextLetter}`;
     const qMarks = Math.max(1, Math.round(Number(globalMarksPerQuestion) || 50));
-    const p1 = createDefaultProblem(1, setName);
-    const p2 = createDefaultProblem(2, setName);
-    p1.marks = qMarks;
-    p1.testCases = splitMarksAcrossTestCases(p1.testCases, qMarks);
-    p2.marks = qMarks;
-    p2.testCases = splitMarksAcrossTestCases(p2.testCases, qMarks);
     const next = cloneSets();
     next.push({
       setName,
-      title: `${setName} Notepad Coding Paper`,
+      title: `${setName} NotePad Coding Paper`,
       marks: qMarks * 2,
-      problems: [p1, p2],
+      testCases: [],
+      problems: [
+        createDefaultProblem(1, setName, qMarks),
+        createDefaultProblem(2, setName, qMarks),
+      ],
     });
     onChange(next);
   };
@@ -216,10 +178,7 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
     const next = cloneSets();
     const setLabel = next[sIdx].setName || `Set ${String.fromCharCode(65 + sIdx)}`;
     const qMarks = Math.max(1, Math.round(Number(globalMarksPerQuestion) || 50));
-    const prob = createDefaultProblem(next[sIdx].problems.length + 1, setLabel);
-    prob.marks = qMarks;
-    prob.testCases = splitMarksAcrossTestCases(prob.testCases, qMarks);
-    next[sIdx].problems.push(prob);
+    next[sIdx].problems.push(createDefaultProblem(next[sIdx].problems.length + 1, setLabel, qMarks));
     next[sIdx].marks = recalcSetMarks(next[sIdx]);
     onChange(next);
   };
@@ -234,40 +193,7 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
   const handleProblemField = (sIdx: number, pIdx: number, field: keyof PaperCodeProblem, value: any) => {
     const next = cloneSets();
     (next[sIdx].problems[pIdx] as any)[field] = value;
-    next[sIdx].marks = next[sIdx].problems.reduce((sum, pr) => sum + Number(pr.marks || 0), 0);
-    onChange(next);
-  };
-
-  const handleAddTestCase = (sIdx: number, pIdx: number) => {
-    const next = cloneSets();
-    next[sIdx].problems[pIdx].testCases.push({
-      input: "",
-      expectedOutput: "",
-      explanation: "Evaluation Test Case",
-      isHidden: true,
-      weightage: 25,
-    });
-    onChange(next);
-  };
-
-  const handleRemoveTestCase = (sIdx: number, pIdx: number, tcIdx: number) => {
-    const next = cloneSets();
-    next[sIdx].problems[pIdx].testCases = next[sIdx].problems[pIdx].testCases.filter((_, i) => i !== tcIdx);
-    onChange(next);
-  };
-
-  const handleTestCaseField = (
-    sIdx: number,
-    pIdx: number,
-    tcIdx: number,
-    field: keyof PaperCodeTestCase,
-    value: any
-  ) => {
-    const next = cloneSets();
-    (next[sIdx].problems[pIdx].testCases[tcIdx] as any)[field] = value;
-    if (field === "weightage") {
-      (next[sIdx].problems[pIdx].testCases[tcIdx] as any).marks = Number(value) || 0;
-    }
+    next[sIdx].marks = recalcSetMarks(next[sIdx]);
     onChange(next);
   };
 
@@ -301,7 +227,7 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
         </Button>
       </div>
 
-      {/* Overall Marks per Question & Set-Wise Total Calculator */}
+      {/* Grading Policy Banner + Overall Marks Calculator */}
       <div className="p-3 rounded-xl bg-white border border-slate-200 shadow-xs space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -324,29 +250,34 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
                 isPurple ? "bg-purple-600 hover:bg-purple-700" : "bg-emerald-600 hover:bg-emerald-700"
               }`}
             >
-              Apply to All Sets &amp; Balance Weights
+              Apply to All Sets
             </Button>
           </div>
 
-          {setTotals.length > 0 && (
-            <Badge
-              className={
-                setsBalanced
-                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold gap-1"
-                  : "bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold gap-1"
-              }
-            >
-              {setsBalanced ? (
-                <>
-                  <CheckCircle2 className="h-3 w-3" /> All Sets Balanced ({minSetMarks} Marks each)
-                </>
-              ) : (
-                <>
-                  <AlertTriangle className="h-3 w-3" /> Set Marks Vary ({minSetMarks}–{maxSetMarks})
-                </>
-              )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className="bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold gap-1">
+              <ShieldCheck className="h-3 w-3" /> {syntaxWeightPercent}% Syntax &amp; Compile + {logicWeightPercent}% Logic (0 if syntax error)
             </Badge>
-          )}
+            {setTotals.length > 0 && (
+              <Badge
+                className={
+                  setsBalanced
+                    ? "bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold gap-1"
+                    : "bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold gap-1"
+                }
+              >
+                {setsBalanced ? (
+                  <>
+                    <CheckCircle2 className="h-3 w-3" /> All Sets Balanced ({minSetMarks} Marks each)
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="h-3 w-3" /> Set Marks Vary ({minSetMarks}–{maxSetMarks})
+                  </>
+                )}
+              </Badge>
+            )}
+          </div>
         </div>
 
         {setTotals.length > 0 && (
@@ -428,13 +359,9 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
 
               <div className="space-y-4">
                 {problemsInSet.map((p, pIdx) => {
-                  const pTestCases = p.testCases || [];
                   const pMarks = Number(p.marks || 0);
-                  const tcWeightSum = pTestCases.reduce(
-                    (sum, tc) => sum + Number(tc.weightage ?? tc.marks ?? 0),
-                    0
-                  );
-                  const weightsMatch = tcWeightSum === pMarks;
+                  const syntaxPart = Number(((pMarks * syntaxWeightPercent) / 100).toFixed(2));
+                  const logicPart = Number((pMarks - syntaxPart).toFixed(2));
                   return (
                     <div
                       key={pIdx}
@@ -449,7 +376,7 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
                             {(p.language || "java").toUpperCase()}
                           </span>
                           <span className="text-[10px] font-black px-2 py-0.5 rounded bg-slate-900 text-white font-mono">
-                            {pMarks} Marks
+                            {pMarks} Marks ({syntaxPart} Syntax + {logicPart} Logic)
                           </span>
                         </div>
                         {problemsInSet.length > 1 && (
@@ -471,7 +398,7 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
                           <Input
                             value={p.title}
                             onChange={(e) => handleProblemField(sIdx, pIdx, "title", e.target.value)}
-                            placeholder={`e.g. Problem ${pIdx + 1}: Valid Parentheses`}
+                            placeholder={`e.g. Problem ${pIdx + 1}: Reverse a String`}
                             className="h-9 text-xs bg-white font-semibold border-slate-200"
                           />
                         </div>
@@ -523,174 +450,30 @@ export const PaperCodeSetsBuilder: React.FC<PaperCodeSetsBuilderProps> = ({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <div>
                           <Label className="text-[11px] font-bold text-slate-700 block mb-1">
-                            Sample Input / Output Example (Shown to Student)
+                            Sample Input / Output Example (Optional, Shown to Student)
                           </Label>
                           <textarea
                             value={p.sampleInputOutput || ""}
                             onChange={(e) =>
                               handleProblemField(sIdx, pIdx, "sampleInputOutput", e.target.value)
                             }
-                            placeholder={"Input:\nnums = [2, 7, 11, 15], target = 9\nOutput:\n[0, 1]"}
+                            placeholder={"Input:\nJava\nOutput:\navaJ"}
                             rows={2}
                             className="w-full p-2 rounded-lg border border-slate-200 text-[11px] bg-white font-mono"
                           />
                         </div>
                         <div>
                           <Label className="text-[11px] font-bold text-slate-700 block mb-1">
-                            Instructions / Starter Guidance
+                            Expected Logic / Evaluation Hint (Optional, For Logic Grader)
                           </Label>
                           <textarea
-                            value={p.instructions || ""}
-                            onChange={(e) => handleProblemField(sIdx, pIdx, "instructions", e.target.value)}
-                            placeholder="Write complete Java solution in the right-side notepad."
+                            value={p.logicHint || ""}
+                            onChange={(e) => handleProblemField(sIdx, pIdx, "logicHint", e.target.value)}
+                            placeholder="e.g. loop, charAt, reverse, Scanner input"
                             rows={2}
                             className="w-full p-2 rounded-lg border border-slate-200 text-[11px] bg-white font-sans"
                           />
                         </div>
-                      </div>
-
-                      <div className="pt-2 border-t border-slate-200 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="flex items-center gap-1.5">
-                              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                              Compiler Evaluation Test Cases ({pTestCases.length})
-                            </span>
-                            <Badge
-                              className={
-                                weightsMatch
-                                  ? "bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-mono"
-                                  : "bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-mono"
-                              }
-                            >
-                              Weight Sum: {tcWeightSum} / {pMarks}
-                            </Badge>
-                            {!weightsMatch && pTestCases.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => handleAutoSplitProblemWeights(sIdx, pIdx)}
-                                className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900 underline"
-                              >
-                                Auto-Split {pMarks} Marks
-                              </button>
-                            )}
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => handleAddTestCase(sIdx, pIdx)}
-                            className="bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 font-extrabold text-[10px] h-6 px-2.5 rounded"
-                          >
-                            + Add Test Case
-                          </Button>
-                        </div>
-
-                        {pTestCases.map((tc, tcIdx) => (
-                          <div
-                            key={tcIdx}
-                            className={`p-3 rounded-xl border space-y-2 text-xs ${
-                              tc.isHidden
-                                ? "bg-amber-50/50 border-amber-200"
-                                : "bg-emerald-50/50 border-emerald-200"
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-1.5">
-                              <span
-                                className={`text-[10px] font-black px-2 py-0.5 rounded inline-flex items-center gap-1 ${
-                                  tc.isHidden
-                                    ? "bg-amber-100 text-amber-900 border border-amber-300"
-                                    : "bg-emerald-100 text-emerald-900 border border-emerald-300"
-                                }`}
-                              >
-                                {tc.isHidden ? (
-                                  <>
-                                    <Shield className="h-2.5 w-2.5" /> Hidden Case #{tcIdx + 1}
-                                  </>
-                                ) : (
-                                  `Open Sample Case #${tcIdx + 1}`
-                                )}
-                              </span>
-
-                              <div className="flex items-center gap-3">
-                                <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
-                                  <span>Weight:</span>
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    value={tc.weightage ?? tc.marks ?? 25}
-                                    onChange={(e) =>
-                                      handleTestCaseField(
-                                        sIdx,
-                                        pIdx,
-                                        tcIdx,
-                                        "weightage",
-                                        Math.max(0, Number(e.target.value) || 0)
-                                      )
-                                    }
-                                    className="w-14 h-6 px-1 rounded border border-slate-300 text-xs font-bold bg-white text-center"
-                                  />
-                                </div>
-
-                                <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(tc.isHidden)}
-                                    onChange={(e) =>
-                                      handleTestCaseField(sIdx, pIdx, tcIdx, "isHidden", e.target.checked)
-                                    }
-                                    className="rounded text-amber-600 focus:ring-amber-500 h-3.5 w-3.5"
-                                  />
-                                  Hidden Case
-                                </label>
-
-                                {pTestCases.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveTestCase(sIdx, pIdx, tcIdx)}
-                                    className="text-red-500 hover:text-red-700 text-[10px] font-bold"
-                                  >
-                                    Remove
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <div>
-                                <Label className="text-[10px] font-bold text-slate-600 block mb-0.5">
-                                  Input (Stdin / Parameters)
-                                </Label>
-                                <textarea
-                                  value={tc.input}
-                                  onChange={(e) =>
-                                    handleTestCaseField(sIdx, pIdx, tcIdx, "input", e.target.value)
-                                  }
-                                  rows={2}
-                                  className="w-full p-2 rounded-lg border border-slate-200 font-mono text-[11px] bg-white"
-                                />
-                              </div>
-                              <div>
-                                <Label className="text-[10px] font-bold text-slate-600 block mb-0.5">
-                                  Expected Output (Stdout / Return Value)
-                                </Label>
-                                <textarea
-                                  value={tc.expectedOutput}
-                                  onChange={(e) =>
-                                    handleTestCaseField(
-                                      sIdx,
-                                      pIdx,
-                                      tcIdx,
-                                      "expectedOutput",
-                                      e.target.value
-                                    )
-                                  }
-                                  rows={2}
-                                  className="w-full p-2 rounded-lg border border-slate-200 font-mono text-[11px] bg-white"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        ))}
                       </div>
                     </div>
                   );

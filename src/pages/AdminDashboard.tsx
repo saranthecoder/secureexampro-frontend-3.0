@@ -461,6 +461,15 @@ const AdminDashboard = () => {
   const [selectedBulkSet, setSelectedBulkSet] = useState<string>("");
   const [bulkAssigning, setBulkAssigning] = useState(false);
   const [actionLoadingMap, setActionLoadingMap] = useState<{ [key: string]: boolean }>({});
+  const [batchEvalProgress, setBatchEvalProgress] = useState<{
+    examCode: string;
+    current: number;
+    total: number;
+    currentName: string;
+    currentEmail: string;
+    passed: number;
+    failed: number;
+  } | null>(null);
   const [adminLoaderMessage, setAdminLoaderMessage] = useState<string>("");
 
   const setActionState = (key: string, isLoading: boolean, message?: string) => {
@@ -917,39 +926,88 @@ const AdminDashboard = () => {
 
   const handleEvaluateAllPaperCode = async (examCode: string) => {
     if (!examCode) return;
+    const candidates = analysisResults.filter((r) => Boolean(r?.studentEmail));
+    if (candidates.length === 0) {
+      Swal.fire("No Candidates", "No submitted student attempts found to evaluate.", "info");
+      return;
+    }
+
     const confirm = await Swal.fire({
-      title: `Run Compiler Evaluation (${examCode})?`,
-      text: "This will compile every submitted student's notepad code and run all Open & Hidden test cases to assign marks.",
+      title: `Evaluate All Candidates (${examCode})?`,
+      text: `This will evaluate ${candidates.length} student(s) one by one for Syntax, Compilation & Logic (50% / 50%). Any syntax or compile error receives 0 marks.`,
       icon: "question",
       showCancelButton: true,
-      confirmButtonText: "Run Compiler on All",
+      confirmButtonText: `Evaluate ${candidates.length} Student${candidates.length === 1 ? "" : "s"}`,
       confirmButtonColor: "#7c3aed",
     });
     if (!confirm.isConfirmed) return;
 
     const loadKey = `eval_all_${examCode}`;
     setActionLoadingMap((prev) => ({ ...prev, [loadKey]: true }));
+    let passedCount = 0;
+    let failedCount = 0;
+
     try {
-      const res = await fetch(
-        `${BASE_URL}/exam/paper-code/evaluate-all/${encodeURIComponent(examCode)}`,
-        { method: "POST" }
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        Swal.fire("Batch Evaluation Failed", data.message || "Failed to evaluate submissions.", "error");
-        return;
+      for (let i = 0; i < candidates.length; i++) {
+        const row = candidates[i];
+        const cleanEmail = String(row.studentEmail || "").toLowerCase().trim();
+        const displayName = row.studentName || cleanEmail;
+        const rowKey = `eval_${cleanEmail}`;
+
+        setBatchEvalProgress({
+          examCode,
+          current: i + 1,
+          total: candidates.length,
+          currentName: displayName,
+          currentEmail: cleanEmail,
+          passed: passedCount,
+          failed: failedCount,
+        });
+        setActionLoadingMap((prev) => ({ ...prev, [rowKey]: true }));
+
+        try {
+          const res = await fetch(
+            `${BASE_URL}/exam/paper-code/evaluate/${encodeURIComponent(examCode)}/${encodeURIComponent(cleanEmail)}`,
+            { method: "POST" }
+          );
+          const data = await res.json();
+          if (res.ok) {
+            passedCount += 1;
+            setAnalysisResults((prev) =>
+              prev.map((item) =>
+                String(item.studentEmail || "").toLowerCase().trim() === cleanEmail
+                  ? {
+                      ...item,
+                      score: data.score,
+                      totalMarks: data.totalMarks,
+                      syntaxTotalMarks: data.syntaxTotalMarks,
+                      logicTotalMarks: data.logicTotalMarks,
+                      evaluationMode: data.evaluationMode || "syntax_logic",
+                      codeSubmissions: data.codeSubmissions || item.codeSubmissions,
+                      isCompilerEvaluated: true,
+                      manuallyCorrected: true,
+                      evaluatedAt: data.evaluatedAt || new Date().toISOString(),
+                    }
+                  : item
+              )
+            );
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        } finally {
+          setActionLoadingMap((prev) => ({ ...prev, [rowKey]: false }));
+        }
       }
+
       Swal.fire(
-        "Batch Evaluation Complete",
-        data.message || `Evaluated ${data.evaluatedCount} candidate(s).`,
-        data.failCount > 0 ? "warning" : "success"
+        "Evaluation Complete",
+        `Evaluated ${passedCount} / ${candidates.length} candidate(s)${failedCount > 0 ? ` (${failedCount} failed)` : ""}.`,
+        failedCount > 0 ? "warning" : "success"
       );
-      if (viewingExamAnalysis) {
-        await handleOpenAnalysis(viewingExamAnalysis);
-      }
-    } catch (err: any) {
-      Swal.fire("Error", err?.message || "Network error during batch compiler evaluation.", "error");
     } finally {
+      setBatchEvalProgress(null);
       setActionLoadingMap((prev) => ({ ...prev, [loadKey]: false }));
     }
   };
@@ -3181,11 +3239,14 @@ const AdminDashboard = () => {
                   >
                     {actionLoadingMap[`eval_all_${targetCode}`] ? (
                       <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Evaluating with Compiler...
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {batchEvalProgress && batchEvalProgress.examCode === targetCode
+                          ? `Evaluating ${batchEvalProgress.current}/${batchEvalProgress.total}...`
+                          : "Evaluating..."}
                       </>
                     ) : (
                       <>
-                        <Cpu className="h-3.5 w-3.5" /> Evaluate All with Compiler
+                        <Cpu className="h-3.5 w-3.5" /> Evaluate All (Syntax &amp; Logic)
                       </>
                     )}
                   </Button>
@@ -3232,6 +3293,40 @@ const AdminDashboard = () => {
           </div>
         </div>
 
+        {batchEvalProgress && batchEvalProgress.examCode === targetCode && (
+          <div className="p-3.5 rounded-xl border border-purple-200 bg-purple-50/70 space-y-2 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-purple-900">
+                <Loader2 className="h-4 w-4 animate-spin text-purple-600 shrink-0" />
+                <span>
+                  Evaluating ({batchEvalProgress.current}/{batchEvalProgress.total}):{" "}
+                  <strong className="text-slate-900">{batchEvalProgress.currentName}</strong>
+                </span>
+                <span className="text-[10px] font-mono text-purple-700 hidden sm:inline">
+                  ({batchEvalProgress.currentEmail})
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-bold">
+                <span className="text-emerald-700">Done: {batchEvalProgress.passed}</span>
+                {batchEvalProgress.failed > 0 && (
+                  <span className="text-rose-600">Failed: {batchEvalProgress.failed}</span>
+                )}
+                <span className="font-mono text-purple-800">
+                  {Math.round(((batchEvalProgress.current - 1) / Math.max(1, batchEvalProgress.total)) * 100)}%
+                </span>
+              </div>
+            </div>
+            <div className="w-full h-2 rounded-full bg-purple-200/70 overflow-hidden">
+              <div
+                className="h-full bg-purple-600 transition-all duration-300"
+                style={{
+                  width: `${Math.min(100, Math.round((batchEvalProgress.current / Math.max(1, batchEvalProgress.total)) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {loadingAnalysis ? (
           <AnalysisSkeleton />
         ) : !analysisResults.length ? (
@@ -3249,7 +3344,7 @@ const AdminDashboard = () => {
                   <div className="text-2xl font-black text-slate-800 mt-1">{analysisResults.length}</div>
                 </div>
                 <div className="p-4 bg-white border border-purple-200 rounded-2xl shadow-sm border-l-4 border-l-purple-500">
-                  <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Compiler Evaluation Progress</div>
+                  <div className="text-[10px] uppercase font-bold text-purple-500 font-extrabold">Syntax &amp; Logic Evaluation</div>
                   <div className="text-2xl font-black text-purple-800 mt-1">
                     {analysisResults.filter((r) => Boolean(r.isCompilerEvaluated || r.manuallyCorrected)).length} / {analysisResults.length}
                   </div>
@@ -3377,8 +3472,18 @@ const AdminDashboard = () => {
                           if (scorecardStatusFilter === "suspicious") return matchesSearch && ((r.tabSwitchCount || 0) > 3 || (r.faceWarningCount || 0) > 5 || (r.noiseWarningCount || 0) > 3 || (r.fullScreenExitCount || 0) > 3);
                           return matchesSearch;
                         })
-                        .map((r, i) => (
-                          <tr key={i} className="hover:bg-slate-50">
+                        .map((r, i) => {
+                          const rowEmailKey = `eval_${(r.studentEmail || "").toLowerCase().trim()}`;
+                          const isRowEvaluating = Boolean(actionLoadingMap[rowEmailKey]);
+                          return (
+                          <tr
+                            key={i}
+                            className={
+                              isRowEvaluating
+                                ? "bg-purple-50/70 ring-1 ring-inset ring-purple-200 transition-colors"
+                                : "hover:bg-slate-50"
+                            }
+                          >
                             <td className="px-4 py-2.5 font-bold text-slate-800">{r.studentName}</td>
                             <td className="px-4 py-2.5 font-semibold text-slate-650 uppercase tracking-wider">{r.studentRollNumber || "N/A"}</td>
                             <td className="px-4 py-2.5 font-mono text-slate-400">{r.studentEmail}</td>
@@ -3386,13 +3491,17 @@ const AdminDashboard = () => {
                               {isNotepadMode ? (
                                 <div className="flex flex-col items-center gap-0.5">
                                   <span className="text-[10px] font-bold text-purple-700">{r.assignedSet || "Assigned"}</span>
-                                  {r.isCompilerEvaluated || r.manuallyCorrected ? (
-                                    <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black px-2 py-0">
+                                  {isRowEvaluating ? (
+                                    <Badge className="bg-purple-100 text-purple-800 border border-purple-300 text-[9px] font-bold px-2 py-0.5 whitespace-nowrap gap-1">
+                                      <Loader2 className="h-2.5 w-2.5 animate-spin" /> Evaluating...
+                                    </Badge>
+                                  ) : r.isCompilerEvaluated || r.manuallyCorrected ? (
+                                    <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-black px-2 py-0.5 whitespace-nowrap">
                                       {r.score || 0} / {r.totalMarks} Marks
                                     </Badge>
                                   ) : (
-                                    <Badge className="bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold px-2 py-0">
-                                      Pending Compiler Eval
+                                    <Badge className="bg-amber-50 text-amber-700 border border-amber-200 text-[9px] font-bold px-2 py-0.5 whitespace-nowrap">
+                                      Pending Syntax &amp; Logic
                                     </Badge>
                                   )}
                                 </div>
@@ -3513,7 +3622,8 @@ const AdminDashboard = () => {
                               </div>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                     </tbody>
                   </table>
                 </div>
@@ -6253,7 +6363,7 @@ const AdminDashboard = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-xs font-black uppercase tracking-wider text-purple-800 flex items-center gap-1.5">
                         <Cpu className="h-4 w-4 text-purple-600" />
-                        NotePad Code &amp; Compiler Evaluation Report ({viewingStudentResult.assignedSet || "Assigned Set"})
+                        NotePad Code — Syntax &amp; Logic Report ({viewingStudentResult.assignedSet || "Assigned Set"})
                       </h3>
                       <Button
                         size="sm"
@@ -6279,7 +6389,7 @@ const AdminDashboard = () => {
                           </>
                         ) : (
                           <>
-                            <Cpu className="h-3 w-3" /> {viewingStudentResult.isCompilerEvaluated ? "Re-Run Compiler" : "Evaluate with Compiler"}
+                            <Cpu className="h-3 w-3" /> {viewingStudentResult.isCompilerEvaluated ? "Re-Run Syntax & Logic" : "Evaluate Syntax & Logic"}
                           </>
                         )}
                       </Button>
@@ -6288,13 +6398,15 @@ const AdminDashboard = () => {
                     {viewingStudentResult.codeSubmissions.map((sub: any, sIdx: number) => {
                       const verdict = String(sub.verdict || "PENDING").toUpperCase();
                       const verdictColor =
-                        verdict === "AC"
+                        verdict === "PASS" || verdict === "AC"
                           ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-                          : verdict === "CE" || verdict === "RE" || verdict === "TLE"
+                          : verdict === "SYNTAX_ERROR" || verdict === "CE" || verdict === "RE" || verdict === "TLE"
                             ? "bg-red-100 text-red-800 border-red-200"
                             : verdict === "PENDING"
                               ? "bg-slate-100 text-slate-600 border-slate-200"
                               : "bg-amber-100 text-amber-800 border-amber-200";
+                      const syntaxMax = Number(sub.syntaxMaxMarks ?? (Number(sub.maxMarks || 0) * 0.5));
+                      const logicMax = Number(sub.logicMaxMarks ?? (Number(sub.maxMarks || 0) - syntaxMax));
 
                       return (
                         <div key={sIdx} className="p-4 rounded-xl border border-slate-200 bg-white space-y-3 shadow-xs">
@@ -6307,15 +6419,18 @@ const AdminDashboard = () => {
                                 {sub.questionTitle || `Problem ${sIdx + 1}`}
                               </span>
                               <Badge className={`text-[10px] font-bold border ${verdictColor}`}>
-                                {verdict}
+                                {verdict.replace(/_/g, " ")}
                               </Badge>
                               <Badge variant="outline" className="text-[10px] font-mono">
                                 {(sub.language || "java").toUpperCase()}
                               </Badge>
                             </div>
-                            <div className="flex items-center gap-2 text-xs font-bold">
-                              <span className="text-slate-500">
-                                Cases: {sub.totalTestCasesPassed || 0}/{sub.totalTestCasesCount || 0}
+                            <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
+                              <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-mono text-[10px]">
+                                Syntax: {sub.syntaxScore ?? 0}/{syntaxMax}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-800 font-mono text-[10px]">
+                                Logic: {sub.logicScore ?? 0}/{logicMax}
                               </span>
                               <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono">
                                 {sub.scoreAwarded ?? 0} / {sub.maxMarks ?? 0} Marks
@@ -6332,72 +6447,78 @@ const AdminDashboard = () => {
                             </pre>
                           </div>
 
-                          {sub.compileError && (
-                            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-900 space-y-1">
-                              <div className="text-[10px] font-black uppercase text-red-700">
-                                Compilation Error Log
+                          {/* Syntax & Compilation + Logic Cards */}
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div
+                              className={`p-3 rounded-lg border space-y-1.5 ${
+                                sub.syntaxValid
+                                  ? "bg-emerald-50/70 border-emerald-200 text-emerald-950"
+                                  : verdict === "PENDING"
+                                    ? "bg-slate-50 border-slate-200 text-slate-700"
+                                    : "bg-red-50 border-red-200 text-red-900"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-black uppercase">
+                                  1. Syntax &amp; Compilation
+                                </span>
+                                <span className="text-[10px] font-mono font-bold">
+                                  {sub.syntaxScore ?? 0} / {syntaxMax} Marks
+                                </span>
                               </div>
-                              <pre className="font-mono text-[11px] whitespace-pre-wrap break-all">
-                                {sub.compileError}
-                              </pre>
+                              {sub.syntaxValid ? (
+                                <p className="text-[11px] font-semibold text-emerald-800">
+                                  Compiled cleanly with {sub.provider || "compiler"} (no execution performed).
+                                </p>
+                              ) : sub.compileError ? (
+                                <>
+                                  <p className="text-[11px] font-bold text-red-700">
+                                    Failed syntax/compilation — 0 total marks awarded.
+                                  </p>
+                                  <pre className="font-mono text-[10px] whitespace-pre-wrap break-all bg-white/70 p-2 rounded border border-red-200/80 max-h-40 overflow-y-auto">
+                                    {sub.compileError}
+                                  </pre>
+                                </>
+                              ) : (
+                                <p className="text-[11px] text-slate-500">Pending evaluation.</p>
+                              )}
                             </div>
-                          )}
 
-                          {sub.runtimeError && (
-                            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 space-y-1">
-                              <div className="text-[10px] font-black uppercase text-amber-800">
-                                Runtime Error Log
+                            <div className="p-3 rounded-lg border bg-purple-50/50 border-purple-200 text-slate-800 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-black uppercase text-purple-900">
+                                  2. Program Logic Evaluation
+                                </span>
+                                <span className="text-[10px] font-mono font-bold text-purple-900">
+                                  {sub.logicScore ?? 0} / {logicMax} Marks
+                                </span>
                               </div>
-                              <pre className="font-mono text-[11px] whitespace-pre-wrap break-all">
-                                {sub.runtimeError}
-                              </pre>
-                            </div>
-                          )}
-
-                          {Array.isArray(sub.testCaseResults) && sub.testCaseResults.length > 0 && (
-                            <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                              <table className="w-full text-[11px] text-left">
-                                <thead>
-                                  <tr className="bg-slate-50 border-b text-slate-500 uppercase text-[9px] font-bold">
-                                    <th className="px-2.5 py-1.5">Case</th>
-                                    <th className="px-2.5 py-1.5">Type</th>
-                                    <th className="px-2.5 py-1.5">Input</th>
-                                    <th className="px-2.5 py-1.5">Expected</th>
-                                    <th className="px-2.5 py-1.5">Actual</th>
-                                    <th className="px-2.5 py-1.5 text-center">Status</th>
-                                    <th className="px-2.5 py-1.5 text-right">Marks</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100 font-mono text-[10px]">
-                                  {sub.testCaseResults.map((tc: any, tcIdx: number) => (
-                                    <tr key={tcIdx} className={tc.passed ? "bg-emerald-50/30" : "bg-red-50/20"}>
-                                      <td className="px-2.5 py-1.5 font-bold">#{tc.caseNumber || tcIdx + 1}</td>
-                                      <td className="px-2.5 py-1.5">
-                                        {tc.isHidden ? "Hidden" : "Open"}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 max-w-[140px] truncate" title={tc.input}>
-                                        {tc.input}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 max-w-[140px] truncate" title={tc.expectedOutput}>
-                                        {tc.expectedOutput}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 max-w-[160px] truncate" title={tc.actualOutput || tc.errorOutput}>
-                                        {tc.actualOutput || (tc.errorOutput ? `ERR: ${tc.errorOutput}` : "—")}
-                                      </td>
-                                      <td className="px-2.5 py-1.5 text-center font-bold">
-                                        <span className={tc.passed ? "text-emerald-700" : "text-red-600"}>
-                                          {tc.status || (tc.passed ? "PASSED" : "FAILED")}
-                                        </span>
-                                      </td>
-                                      <td className="px-2.5 py-1.5 text-right font-bold">
-                                        {tc.marksAwarded ?? 0}/{tc.maxMarks ?? 0}
-                                      </td>
-                                    </tr>
+                              <p className="text-[11px] text-slate-700">
+                                {sub.logicSummary || "Pending evaluation."}
+                              </p>
+                              {Array.isArray(sub.strengths) && sub.strengths.length > 0 && (
+                                <ul className="list-disc list-inside text-[10px] text-emerald-800 space-y-0.5">
+                                  {sub.strengths.map((st: string, i: number) => (
+                                    <li key={i}>{st}</li>
                                   ))}
-                                </tbody>
-                              </table>
+                                </ul>
+                              )}
+                              {Array.isArray(sub.logicIssues) && sub.logicIssues.length > 0 && (
+                                <ul className="list-disc list-inside text-[10px] text-amber-900 space-y-0.5">
+                                  {sub.logicIssues.map((iss: string, i: number) => (
+                                    <li key={i}>{iss}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {Array.isArray(sub.missingEdgeCases) && sub.missingEdgeCases.length > 0 && (
+                                <ul className="list-disc list-inside text-[10px] text-slate-600 space-y-0.5">
+                                  {sub.missingEdgeCases.map((ec: string, i: number) => (
+                                    <li key={i}>{ec}</li>
+                                  ))}
+                                </ul>
+                              )}
                             </div>
-                          )}
+                          </div>
                         </div>
                       );
                     })}

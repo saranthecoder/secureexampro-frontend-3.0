@@ -44,8 +44,54 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
   const scopeRef = useRef(normalizedScope);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const registeredAdminRef = useRef(false);
+  const pendingUpdatesRef = useRef<Record<string, ProctorSnapshotItem>>({});
+  const pendingRemovesRef = useRef<Set<string>>(new Set());
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   scopeRef.current = normalizedScope;
+
+  const clearPendingBatch = useCallback(() => {
+    pendingUpdatesRef.current = {};
+    pendingRemovesRef.current.clear();
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleFlush = useCallback(() => {
+    if (flushTimerRef.current) return;
+    // Batch rapid per-student snapshot frames (e.g. 40+ candidates) into ~1 state update/sec
+    // so AdminDashboard & grid tiles stay completely smooth without flickering.
+    flushTimerRef.current = setTimeout(() => {
+      flushTimerRef.current = null;
+      const updates = pendingUpdatesRef.current;
+      const removes = Array.from(pendingRemovesRef.current);
+      const updateKeys = Object.keys(updates);
+      if (updateKeys.length === 0 && removes.length === 0) return;
+
+      pendingUpdatesRef.current = {};
+      pendingRemovesRef.current.clear();
+
+      setSnapshotsMap((prev) => {
+        const next = { ...prev };
+        for (const rk of removes) {
+          delete next[rk];
+        }
+        for (const uk of updateKeys) {
+          const item = updates[uk];
+          const prevItem = next[uk];
+          next[uk] = {
+            ...item,
+            screenThumb: item.screenThumb ?? prevItem?.screenThumb ?? null,
+            cameraThumb: item.cameraThumb ?? prevItem?.cameraThumb ?? null,
+            alerts: Array.isArray(item.alerts) ? item.alerts : prevItem?.alerts || [],
+          };
+        }
+        return next;
+      });
+    }, 1200);
+  }, []);
 
   const cleanupPeer = useCallback(() => {
     if (pcRef.current) {
@@ -119,6 +165,7 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
 
   // Switch watched examCode scope without dropping WebSocket
   useEffect(() => {
+    clearPendingBatch();
     setSnapshotsMap({});
     if (wsRef.current?.readyState === WebSocket.OPEN && registeredAdminRef.current) {
       if (normalizedScope) {
@@ -127,7 +174,7 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
         wsRef.current.send(JSON.stringify({ type: "unwatch_grid" }));
       }
     }
-  }, [normalizedScope]);
+  }, [normalizedScope, clearPendingBatch]);
 
   // Connect & maintain Admin WebSocket
   useEffect(() => {
@@ -197,6 +244,7 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
         }
 
         if (msg.type === "grid_snapshot_batch" && Array.isArray(msg.snapshots)) {
+          clearPendingBatch();
           const next: Record<string, ProctorSnapshotItem> = {};
           for (const item of msg.snapshots) {
             if (item?.streamKey) {
@@ -208,32 +256,30 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
         }
 
         if (msg.type === "grid_snapshot_update" && msg.streamKey) {
-          setSnapshotsMap((prev) => ({
-            ...prev,
-            [msg.streamKey]: {
-              streamKey: msg.streamKey,
-              examType: msg.examType || "cbt",
-              examCode: msg.examCode || "",
-              studentEmail: msg.studentEmail || "",
-              studentName: msg.studentName || msg.studentEmail || "",
-              hasCamera: Boolean(msg.hasCamera),
-              hasScreen: Boolean(msg.hasScreen),
-              screenThumb: msg.screenThumb ?? prev[msg.streamKey]?.screenThumb ?? null,
-              cameraThumb: msg.cameraThumb ?? prev[msg.streamKey]?.cameraThumb ?? null,
-              alerts: Array.isArray(msg.alerts) ? msg.alerts : prev[msg.streamKey]?.alerts || [],
-              updatedAt: msg.updatedAt || Date.now(),
-              online: msg.online !== false,
-            },
-          }));
+          pendingRemovesRef.current.delete(msg.streamKey);
+          const prevQueued = pendingUpdatesRef.current[msg.streamKey];
+          pendingUpdatesRef.current[msg.streamKey] = {
+            streamKey: msg.streamKey,
+            examType: msg.examType || prevQueued?.examType || "cbt",
+            examCode: msg.examCode || prevQueued?.examCode || "",
+            studentEmail: msg.studentEmail || prevQueued?.studentEmail || "",
+            studentName: msg.studentName || prevQueued?.studentName || msg.studentEmail || "",
+            hasCamera: Boolean(msg.hasCamera),
+            hasScreen: Boolean(msg.hasScreen),
+            screenThumb: msg.screenThumb ?? prevQueued?.screenThumb ?? null,
+            cameraThumb: msg.cameraThumb ?? prevQueued?.cameraThumb ?? null,
+            alerts: Array.isArray(msg.alerts) ? msg.alerts : prevQueued?.alerts || [],
+            updatedAt: msg.updatedAt || Date.now(),
+            online: msg.online !== false,
+          };
+          scheduleFlush();
           return;
         }
 
         if (msg.type === "grid_snapshot_remove" && msg.streamKey) {
-          setSnapshotsMap((prev) => {
-            const copy = { ...prev };
-            delete copy[msg.streamKey];
-            return copy;
-          });
+          delete pendingUpdatesRef.current[msg.streamKey];
+          pendingRemovesRef.current.add(msg.streamKey);
+          scheduleFlush();
           return;
         }
 
@@ -343,6 +389,7 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
 
     return () => {
       disposed = true;
+      clearPendingBatch();
       closeLiveFeed();
       setWsConnected(false);
       registeredAdminRef.current = false;
@@ -357,13 +404,17 @@ export function useAdminProctorMonitor(examCode: string, enabled = true) {
         wsRef.current = null;
       }
     };
-  }, [cleanupPeer, closeLiveFeed, enabled]);
+  }, [cleanupPeer, clearPendingBatch, closeLiveFeed, enabled, scheduleFlush]);
 
+  // Stable alphabetical order so tiles NEVER jump or teleport as frames arrive!
   const snapshotsList = useMemo(
     () =>
-      Object.values(snapshotsMap).sort(
-        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
-      ),
+      Object.values(snapshotsMap).sort((a, b) => {
+        const nameA = (a.studentName || a.studentEmail || "").toLowerCase();
+        const nameB = (b.studentName || b.studentEmail || "").toLowerCase();
+        if (nameA !== nameB) return nameA.localeCompare(nameB);
+        return (a.streamKey || "").localeCompare(b.streamKey || "");
+      }),
     [snapshotsMap]
   );
 
